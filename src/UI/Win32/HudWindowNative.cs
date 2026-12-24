@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 
-namespace TokenStatistic.UI.Win32;
+namespace Tokra.UI.Win32;
 
 /// <summary>
 /// 悬浮窗 Win32 底层互操作封装：窗口样式、桌面层定位（兼容 Win10 & Win11 24H2）、

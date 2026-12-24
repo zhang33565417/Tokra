@@ -2,9 +2,9 @@
 
 using System;
 using System.Drawing;
-using TokenStatistic.Models;
+using Tokra.Models;
 
-namespace TokenStatistic.UI.Win32;
+namespace Tokra.UI.Win32;
 
 /// <summary>
 /// 悬浮窗纯数学与状态判定工具集（无 Win32 句柄依赖，便于完整单元测试覆盖）。

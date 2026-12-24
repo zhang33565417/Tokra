@@ -3,12 +3,12 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using TokenStatistic.Data;
-using TokenStatistic.Models;
-using TokenStatistic.Services;
-using TokenStatistic.UI.Win32;
+using Tokra.Data;
+using Tokra.Models;
+using Tokra.Services;
+using Tokra.UI.Win32;
 
-namespace TokenStatistic.Tests;
+namespace Tokra.Tests;
 
 internal static class Program
 {
@@ -19,7 +19,7 @@ internal static class Program
     {
         Console.OutputEncoding = Encoding.UTF8;
         Console.WriteLine("========================================");
-        Console.WriteLine(" TokenStatistic Unit Test Runner (.NET 8)");
+        Console.WriteLine(" Tokra Unit Test Runner (.NET 8)");
         Console.WriteLine("========================================");
 
         var tests = new (string Name, Func<Task> Action)[]
@@ -772,8 +772,8 @@ internal static class Program
         var reloadedTerminal = new AppSettingsStore(settingsPath).Load();
         AssertEqual(AppThemeSkin.Terminal, reloadedTerminal.ThemeSkin, "RoundTrip Terminal ThemeSkin");
 
-        var registeredSkins = TokenStatistic.Theme.DarkPalette.AllThemes.Select(t => t.Skin).ToHashSet();
-        AssertEqual(5, TokenStatistic.Theme.DarkPalette.AllThemes.Count, "Five theme skins registered");
+        var registeredSkins = Tokra.Theme.DarkPalette.AllThemes.Select(t => t.Skin).ToHashSet();
+        AssertEqual(5, Tokra.Theme.DarkPalette.AllThemes.Count, "Five theme skins registered");
         AssertTrue(registeredSkins.Contains(AppThemeSkin.Obsidian), "Obsidian registered");
         AssertTrue(registeredSkins.Contains(AppThemeSkin.Terminal), "Terminal registered");
         AssertTrue(registeredSkins.Contains(AppThemeSkin.Paper), "Paper registered");
@@ -1037,7 +1037,7 @@ internal static class Program
         string codexTs = nowLocal.AddMinutes(-1).ToString("O", CultureInfo.InvariantCulture);
         string dshTs = nowLocal.AddMinutes(-3).ToString("O", CultureInfo.InvariantCulture);
 
-        // 1) Antigravity 会话（所属工作区：file:///d%3A/Workspace/TokenStatistic）
+        // 1) Antigravity 会话（所属工作区：file:///d%3A/Workspace/Tokra）
         const string agyConvId = "6acf57a7-93a1-46f4-9960-f98389032301";
         var stepMeta = ProtoBuilder.Message(
             ProtoBuilder.Bytes(1, ProtoBuilder.Varint(1, agyUnixSec)),
@@ -1061,9 +1061,9 @@ internal static class Program
             new[] { (0, genBlob) });
         SqliteTestDb.CreateAntigravitySummariesDb(
             agySumPath,
-            new[] { (agyConvId, "Token 统计界面重构计划", "[\"file:///d%3A/Workspace/TokenStatistic\"]", string.Empty) });
+            new[] { (agyConvId, "Token 统计界面重构计划", "[\"file:///d%3A/Workspace/Tokra\"]", string.Empty) });
 
-        // 2) Codex 会话（同一工作区 D:\Workspace\TokenStatistic，且上下文占用 152k / 200k = 76% 触发膨胀提醒）
+        // 2) Codex 会话（同一工作区 D:\Workspace\Tokra，且上下文占用 152k / 200k = 76% 触发膨胀提醒）
         const string codexSid = "01a2a287-b0ca-7313-bc93-853a5bd88309";
         var codexLines = new[]
         {
@@ -1071,13 +1071,13 @@ internal static class Program
             {
                 timestamp = codexTs,
                 type = "session_meta",
-                payload = new { id = codexSid, cwd = @"\\?\D:\Workspace\TokenStatistic", context_window = 200_000 }
+                payload = new { id = codexSid, cwd = @"\\?\D:\Workspace\Tokra", context_window = 200_000 }
             }),
             JsonSerializer.Serialize(new
             {
                 timestamp = codexTs,
                 type = "turn_context",
-                payload = new { model = "gpt-5.6-sol", cwd = @"D:\Workspace\TokenStatistic" }
+                payload = new { model = "gpt-5.6-sol", cwd = @"D:\Workspace\Tokra" }
             }),
             JsonSerializer.Serialize(new
             {
@@ -1143,7 +1143,7 @@ internal static class Program
             AssertEqual(snap.TotalTokens, a.ProjectList.Sum(p => p.TotalTokens), $"{phase}: project totalTokens == snapshot TotalTokens");
 
             var merged = AssertSingle(a.ProjectList.Where(p => !p.IsUnattributed), $"{phase}: merged workspace");
-            AssertEqual("TokenStatistic", merged.ProjectName, $"{phase}: project name");
+            AssertEqual("Tokra", merged.ProjectName, $"{phase}: project name");
             AssertEqual(2, merged.SessionCount, $"{phase}: merged AGY + Codex sessions");
             AssertEqual(82_000L, merged.AntigravityTokens, $"{phase}: AGY share in merged project");
             AssertEqual(205_000L, merged.CodexTokens, $"{phase}: Codex share in merged project");
@@ -1549,7 +1549,7 @@ internal static class Program
 
         public TempDirectory()
         {
-            Root = Path.Combine(Path.GetTempPath(), "TokenStatisticTests_" + Guid.NewGuid().ToString("N"));
+            Root = Path.Combine(Path.GetTempPath(), "TokraTests_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
         }
 

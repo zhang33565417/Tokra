@@ -6,14 +6,14 @@ using System.Drawing.Imaging;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using TokenStatistic.Theme;
+using Tokra.Theme;
 
-namespace TokenStatistic.UI;
+namespace Tokra.UI;
 
 public static class AppIconFactory
 {
-    private const string EmbeddedResourceName = "TokenStatistic.AppIcon";
-    private const string EmbeddedLogoPngName = "TokenStatistic.AppLogoPng";
+    private const string EmbeddedResourceName = "Tokra.AppIcon";
+    private const string EmbeddedLogoPngName = "Tokra.AppLogoPng";
 
     private static readonly object LogoSync = new();
     private static bool _logoLoaded;

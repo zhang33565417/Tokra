@@ -4,13 +4,13 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
-using TokenStatistic.Models;
-using TokenStatistic.Services;
-using TokenStatistic.Theme;
-using TokenStatistic.UI.Controls;
-using TokenStatistic.UI.Views;
+using Tokra.Models;
+using Tokra.Services;
+using Tokra.Theme;
+using Tokra.UI.Controls;
+using Tokra.UI.Views;
 
-namespace TokenStatistic.UI;
+namespace Tokra.UI;
 
 public sealed class DetailDashboardForm : Form
 {

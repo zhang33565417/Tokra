@@ -7,11 +7,11 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Threading;
-using TokenStatistic.Data;
-using TokenStatistic.Models;
-using TokenStatistic.Services;
+using Tokra.Data;
+using Tokra.Models;
+using Tokra.Services;
 
-namespace TokenStatistic.Collectors;
+namespace Tokra.Collectors;
 
 public sealed record CollectorSessionData(
     ToolSource Tool,

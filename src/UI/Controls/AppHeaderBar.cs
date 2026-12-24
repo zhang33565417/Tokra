@@ -3,10 +3,10 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
-using TokenStatistic.Models;
-using TokenStatistic.Theme;
+using Tokra.Models;
+using Tokra.Theme;
 
-namespace TokenStatistic.UI.Controls;
+namespace Tokra.UI.Controls;
 
 /// <summary>
 /// 原型同款无边框桌面双行顶栏：

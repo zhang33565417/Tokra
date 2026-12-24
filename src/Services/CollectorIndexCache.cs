@@ -7,9 +7,9 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
-using TokenStatistic.Models;
+using Tokra.Models;
 
-namespace TokenStatistic.Services;
+namespace Tokra.Services;
 
 /// <summary>
 /// Compact pre-aggregated per-file hourly buckets persisted to disk so warm startups
@@ -41,7 +41,7 @@ public sealed class CollectorIndexCache
         else
         {
             var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            _cachePath = Path.Combine(localAppData, "TokenStatistic", "collector-index-v3.json");
+            _cachePath = Path.Combine(localAppData, "Tokra", "collector-index-v3.json");
         }
     }
 

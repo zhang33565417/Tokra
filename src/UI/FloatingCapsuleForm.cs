@@ -6,12 +6,12 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using TokenStatistic.Models;
-using TokenStatistic.Services;
-using TokenStatistic.Theme;
-using TokenStatistic.UI.Win32;
+using Tokra.Models;
+using Tokra.Services;
+using Tokra.Theme;
+using Tokra.UI.Win32;
 
-namespace TokenStatistic.UI;
+namespace Tokra.UI;
 
 public enum HudVisualMode
 {

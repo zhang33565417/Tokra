@@ -6,8 +6,8 @@
 $ErrorActionPreference = 'Stop'
 
 $projectRoot = $PSScriptRoot
-$projectPath = Join-Path $projectRoot 'TokenStatistic.csproj'
-$testProjectPath = Join-Path $projectRoot 'tests\TokenStatistic.Tests\TokenStatistic.Tests.csproj'
+$projectPath = Join-Path $projectRoot 'Tokra.csproj'
+$testProjectPath = Join-Path $projectRoot 'tests\Tokra.Tests\Tokra.Tests.csproj'
 $outputDirectory = Join-Path $projectRoot 'dist'
 $intermediateDirectory = Join-Path $projectRoot 'obj'
 $stagingDirectory = Join-Path $intermediateDirectory ('publish-' + [Guid]::NewGuid().ToString('N'))
@@ -57,7 +57,7 @@ try {
     )
 
     if ($SelfContained) {
-        Write-Output '正在发布 TokenStatistic (win-x64 自包含单文件)...'
+        Write-Output '正在发布 Tokra (win-x64 自包含单文件)...'
         $publishArgs += @(
             '--self-contained', 'true',
             '-p:EnableCompressionInSingleFile=true',
@@ -65,7 +65,7 @@ try {
         )
     }
     else {
-        Write-Output '正在发布 TokenStatistic (win-x64 框架依赖极轻单文件)...'
+        Write-Output '正在发布 Tokra (win-x64 框架依赖极轻单文件)...'
         $publishArgs += @('--self-contained', 'false')
     }
 
@@ -74,7 +74,7 @@ try {
         throw "发布失败，dotnet publish 退出码：$LASTEXITCODE"
     }
 
-    $stagedExe = Join-Path $stagingDirectory 'TokenStatistic.exe'
+    $stagedExe = Join-Path $stagingDirectory 'Tokra.exe'
     if (-not (Test-Path -LiteralPath $stagedExe -PathType Leaf)) {
         throw "发布完成但缺少成品文件：$stagedExe"
     }
@@ -117,14 +117,14 @@ try {
     }
 
     New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
-    $outputPath = Join-Path $outputDirectory 'TokenStatistic.exe'
+    $outputPath = Join-Path $outputDirectory 'Tokra.exe'
 
-    $running = Get-Process TokenStatistic -ErrorAction SilentlyContinue | Where-Object {
+    $running = Get-Process Tokra -ErrorAction SilentlyContinue | Where-Object {
         try { [string]::Equals($_.Path, $outputPath, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
     }
     if ($running) {
         $pids = ($running | Select-Object -ExpandProperty Id) -join ', '
-        throw "目标成品正被运行中的 TokenStatistic 进程占用 (PID: $pids)，请先退出后再重新构建。"
+        throw "目标成品正被运行中的 Tokra 进程占用 (PID: $pids)，请先退出后再重新构建。"
     }
 
     if (Test-Path -LiteralPath $outputPath -PathType Leaf) {

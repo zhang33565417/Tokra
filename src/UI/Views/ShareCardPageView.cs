@@ -6,12 +6,12 @@ using System.Drawing.Imaging;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using TokenStatistic.Models;
-using TokenStatistic.Services;
-using TokenStatistic.Theme;
-using TokenStatistic.UI.Controls;
+using Tokra.Models;
+using Tokra.Services;
+using Tokra.Theme;
+using Tokra.UI.Controls;
 
-namespace TokenStatistic.UI.Views;
+namespace Tokra.UI.Views;
 
 public enum SharePosterStyle
 {

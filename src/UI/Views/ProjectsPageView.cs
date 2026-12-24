@@ -4,12 +4,12 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Windows.Forms;
-using TokenStatistic.Models;
-using TokenStatistic.Services;
-using TokenStatistic.Theme;
-using TokenStatistic.UI.Controls;
+using Tokra.Models;
+using Tokra.Services;
+using Tokra.Theme;
+using Tokra.UI.Controls;
 
-namespace TokenStatistic.UI.Views;
+namespace Tokra.UI.Views;
 
 /// <summary>
 /// 页签 3：项目与活跃 Agent 会话。

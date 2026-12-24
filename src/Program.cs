@@ -8,18 +8,18 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Windows.Forms;
-using TokenStatistic.Models;
-using TokenStatistic.Services;
-using TokenStatistic.Theme;
-using TokenStatistic.UI;
-using TokenStatistic.UI.Win32;
+using Tokra.Models;
+using Tokra.Services;
+using Tokra.Theme;
+using Tokra.UI;
+using Tokra.UI.Win32;
 
-namespace TokenStatistic;
+namespace Tokra;
 
 internal static class Program
 {
-    private const string SingleInstanceMutexName = @"Global\TokenStatistic_SingleInstance";
-    private const string ActivateEventName = @"Global\TokenStatistic_ActivateDashboard";
+    private const string SingleInstanceMutexName = @"Global\Tokra_SingleInstance";
+    private const string ActivateEventName = @"Global\Tokra_ActivateDashboard";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -68,7 +68,7 @@ internal static class Program
 
         try
         {
-            using var context = new TokenStatisticAppContext();
+            using var context = new TokraAppContext();
             Application.Run(context);
             return 0;
         }
@@ -238,7 +238,7 @@ internal static class Program
                 foreach (var (skin, fileName) in skins)
                 {
                     DarkPalette.ApplySkin(skin);
-                    dashboard.SetOverviewChartModeForCapture(TokenStatistic.UI.Views.TrendChartMode.HourlyLine);
+                    dashboard.SetOverviewChartModeForCapture(Tokra.UI.Views.TrendChartMode.HourlyLine);
                     dashboard.CollapseAllOverviewModelRowsForCapture();
                     dashboard.ScrollOverviewForCapture(toBottom: false);
                     dashboard.PrepareForCapture(1200, 800);
@@ -258,14 +258,14 @@ internal static class Program
                 DarkPalette.ApplySkin(AppThemeSkin.Terminal);
                 dashboard.CollapseAllOverviewModelRowsForCapture();
                 dashboard.ScrollOverviewForCapture(toBottom: false);
-                dashboard.SetOverviewChartModeForCapture(TokenStatistic.UI.Views.TrendChartMode.StackedBySource);
+                dashboard.SetOverviewChartModeForCapture(Tokra.UI.Views.TrendChartMode.StackedBySource);
                 dashboard.PrepareForCapture(1200, 800);
                 PumpUi(100);
                 CaptureFormToPng(dashboard, Path.Combine(outputDir, "dashboard-terminal-stacked.png"));
 
                 // 840x540 窄屏响应式（顶部 2x2 KPI + 中部来源占比额度卡 + 表格顶搜索栏与双行展开抽屉）
                 DarkPalette.ApplySkin(AppThemeSkin.Obsidian);
-                dashboard.SetOverviewChartModeForCapture(TokenStatistic.UI.Views.TrendChartMode.HourlyLine);
+                dashboard.SetOverviewChartModeForCapture(Tokra.UI.Views.TrendChartMode.HourlyLine);
                 dashboard.UpdateSnapshot(allTime);
                 dashboard.ScrollOverviewForCapture(toBottom: false);
                 dashboard.PrepareForCapture(840, 540);
@@ -284,7 +284,7 @@ internal static class Program
                 // 阶段 4：热力图页签（曜石 / 极客终端 / 晨纸 / 840x540 窄屏）与算力战绩卡（赛博 / 黑金 / 晨纸）
                 dashboard.UpdateSnapshot(today);
                 dashboard.SelectTab(DashboardTab.Heatmap);
-                dashboard.SetHeatmapMetricForCapture(TokenStatistic.UI.Views.HeatmapMetric.Tokens);
+                dashboard.SetHeatmapMetricForCapture(Tokra.UI.Views.HeatmapMetric.Tokens);
 
                 DarkPalette.ApplySkin(AppThemeSkin.Obsidian);
                 dashboard.PrepareForCapture(1200, 800);
@@ -308,7 +308,7 @@ internal static class Program
 
                 dashboard.SelectTab(DashboardTab.Share);
                 DarkPalette.ApplySkin(AppThemeSkin.Obsidian);
-                dashboard.SetSharePosterStyleForCapture(TokenStatistic.UI.Views.SharePosterStyle.Cyber);
+                dashboard.SetSharePosterStyleForCapture(Tokra.UI.Views.SharePosterStyle.Cyber);
                 dashboard.SetShareTiltPreviewForCapture(null, null);
                 dashboard.PrepareForCapture(1200, 800);
                 PumpUi(100);
@@ -319,12 +319,12 @@ internal static class Program
                 CaptureFormToPng(dashboard, Path.Combine(outputDir, "stage5-share-3d-tilt.png"));
 
                 dashboard.SetShareTiltPreviewForCapture(null, null);
-                dashboard.SetSharePosterStyleForCapture(TokenStatistic.UI.Views.SharePosterStyle.Gold);
+                dashboard.SetSharePosterStyleForCapture(Tokra.UI.Views.SharePosterStyle.Gold);
                 PumpUi(80);
                 CaptureFormToPng(dashboard, Path.Combine(outputDir, "stage4-share-gold.png"));
 
                 DarkPalette.ApplySkin(AppThemeSkin.Paper);
-                dashboard.SetSharePosterStyleForCapture(TokenStatistic.UI.Views.SharePosterStyle.Paper);
+                dashboard.SetSharePosterStyleForCapture(Tokra.UI.Views.SharePosterStyle.Paper);
                 dashboard.PrepareForCapture(1200, 800);
                 PumpUi(100);
                 CaptureFormToPng(dashboard, Path.Combine(outputDir, "stage4-share-paper.png"));
@@ -453,7 +453,7 @@ internal static class Program
             "立即刷新本地日志 (F5)",
             $"切换主题：{DarkPalette.Current.FullLabel}",
             $"总消耗：{snap.TotalTokens:N0} tokens（{snap.TotalCalls:N0} 次调用）\nAntigravity：94,350,200\nCodex：67,920,100\ndsh：106,430,800",
-            $"TokenStatistic\n路径：D:\\Workspace\\TokenStatistic\\submodules\\telemetry-core\n累计消耗：128,450,000 tokens（842 次调用）\n缓存命中率：94.6% · 估算 $34.18\n工具分布：Antigravity 82.1万 · Codex 46.3万\n点击卡片可筛选下方对应工作区会话",
+            $"Tokra\n路径：D:\\Workspace\\Tokra\\submodules\\telemetry-core\n累计消耗：128,450,000 tokens（842 次调用）\n缓存命中率：94.6% · 估算 $34.18\n工具分布：Antigravity 82.1万 · Codex 46.3万\n点击卡片可筛选下方对应工作区会话",
             $"今日总消耗：{snap.TotalTokens:N0} tokens（{snap.TotalCalls:N0} 次调用）\nPrompt Cache 命中率：{TokenAggregatorService.FormatPercent(snap.CacheHitRate)} · 估算 {ModelPricingService.FormatUsd(snap.EstimatedCostUsd)}\n────\nAntigravity：94,350,200（412 次 · 缓存 95.8%）\nCodex：67,920,100（238 次 · 缓存 94.2%）\ndsh：106,430,800（743 次 · 缓存 94.7%）\n左键展开仪表盘 · 拖拽吸边 · 点 × 隐藏 · 右键菜单"
         ];
 
@@ -470,8 +470,8 @@ internal static class Program
             int row2Y = pad + topRowH + 14;
             // 右列下方：悬浮胶囊完整多行卡片 + 新版独立顶层 FloatingToastPopup（成功 & 警示）
             int col2X = Math.Max(pad + cards[2].Width + 24, pad + cards[3].Width + 24);
-            using Bitmap toastOk = TokenStatistic.UI.Controls.FloatingToastPopup.RenderPreviewBitmap("已复制算力战绩摘要到剪贴板！", isWarning: false, dpi: 96);
-            using Bitmap toastWarn = TokenStatistic.UI.Controls.FloatingToastPopup.RenderPreviewBitmap("剪贴板暂时被占用，请重试", isWarning: true, dpi: 96);
+            using Bitmap toastOk = Tokra.UI.Controls.FloatingToastPopup.RenderPreviewBitmap("已复制算力战绩摘要到剪贴板！", isWarning: false, dpi: 96);
+            using Bitmap toastWarn = Tokra.UI.Controls.FloatingToastPopup.RenderPreviewBitmap("剪贴板暂时被占用，请重试", isWarning: true, dpi: 96);
 
             int canvasW = Math.Max(
                 Math.Max(pad + cards[0].Width + 16 + cards[1].Width + pad, col2X + Math.Max(cards[4].Width, toastOk.Width) + pad),
@@ -800,7 +800,7 @@ internal static class Program
 
     // ==================== 后台托盘与悬浮胶囊主应用上下文 ====================
 
-    private sealed class TokenStatisticAppContext : ApplicationContext
+    private sealed class TokraAppContext : ApplicationContext
     {
         private const int RefreshIntervalMs = 30_000;
 
@@ -820,7 +820,7 @@ internal static class Program
         private bool _exiting;
         private bool _initialTrimDone;
 
-        public TokenStatisticAppContext()
+        public TokraAppContext()
         {
             _settingsStore = new AppSettingsStore();
             _settings = _settingsStore.Load();
@@ -856,7 +856,7 @@ internal static class Program
                 _activateListenerThread = new Thread(ListenForActivationSignal)
                 {
                     IsBackground = true,
-                    Name = "TokenStatistic.ActivateListener"
+                    Name = "Tokra.ActivateListener"
                 };
                 _activateListenerThread.Start();
             }

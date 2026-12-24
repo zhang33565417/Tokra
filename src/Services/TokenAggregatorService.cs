@@ -6,10 +6,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
-using TokenStatistic.Collectors;
-using TokenStatistic.Models;
+using Tokra.Collectors;
+using Tokra.Models;
 
-namespace TokenStatistic.Services;
+namespace Tokra.Services;
 
 /// <summary>
 /// Orchestrates parallel collection across Antigravity, Codex, and DSH+Magpie,

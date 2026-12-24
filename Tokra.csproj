@@ -7,8 +7,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>x64</PlatformTarget>
-    <AssemblyName>TokenStatistic</AssemblyName>
-    <RootNamespace>TokenStatistic</RootNamespace>
+    <AssemblyName>Tokra</AssemblyName>
+    <RootNamespace>Tokra</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationDefaultFont>Microsoft YaHei UI, 9pt</ApplicationDefaultFont>
@@ -25,8 +25,8 @@
     <Description>本机 AI 编程工具 Token 消耗与 Prompt Cache 命中率实时统计小组件</Description>
   </PropertyGroup>
 
-  <PropertyGroup Condition="Exists('assets\TokenStatistic.ico')">
-    <ApplicationIcon>assets\TokenStatistic.ico</ApplicationIcon>
+  <PropertyGroup Condition="Exists('assets\Tokra.ico')">
+    <ApplicationIcon>assets\Tokra.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -35,17 +35,17 @@
     <None Remove="tests\**\*" />
   </ItemGroup>
 
-  <ItemGroup Condition="Exists('assets\TokenStatistic.ico')">
-    <EmbeddedResource Include="assets\TokenStatistic.ico" LogicalName="TokenStatistic.AppIcon" />
+  <ItemGroup Condition="Exists('assets\Tokra.ico')">
+    <EmbeddedResource Include="assets\Tokra.ico" LogicalName="Tokra.AppIcon" />
   </ItemGroup>
 
-  <ItemGroup Condition="Exists('assets\TokenStatistic.png')">
-    <EmbeddedResource Include="assets\TokenStatistic.png" LogicalName="TokenStatistic.AppLogoPng" />
+  <ItemGroup Condition="Exists('assets\Tokra.png')">
+    <EmbeddedResource Include="assets\Tokra.png" LogicalName="Tokra.AppLogoPng" />
   </ItemGroup>
 
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
-      <_Parameter1>TokenStatistic.Tests</_Parameter1>
+      <_Parameter1>Tokra.Tests</_Parameter1>
     </AssemblyAttribute>
   </ItemGroup>
 

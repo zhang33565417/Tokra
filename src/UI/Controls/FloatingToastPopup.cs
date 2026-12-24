@@ -6,9 +6,9 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using TokenStatistic.Theme;
+using Tokra.Theme;
 
-namespace TokenStatistic.UI.Controls;
+namespace Tokra.UI.Controls;
 
 /// <summary>
 /// 独立顶层每像素 Alpha 透明 Toast 提示浮窗：

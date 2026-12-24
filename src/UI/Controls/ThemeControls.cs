@@ -5,10 +5,10 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using TokenStatistic.Models;
-using TokenStatistic.Theme;
+using Tokra.Models;
+using Tokra.Theme;
 
-namespace TokenStatistic.UI.Controls;
+namespace Tokra.UI.Controls;
 
 public enum PillIconKind
 {

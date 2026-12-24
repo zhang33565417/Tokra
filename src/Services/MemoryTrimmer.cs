@@ -5,9 +5,9 @@ using System.Diagnostics;
 using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Threading;
-using TokenStatistic.Data;
+using Tokra.Data;
 
-namespace TokenStatistic.Services;
+namespace Tokra.Services;
 
 /// <summary>
 /// Gently releases native SQLite caches, compacts the managed LOH when appropriate,

@@ -2,11 +2,11 @@
 
 using System.Drawing;
 using System.Windows.Forms;
-using TokenStatistic.Models;
-using TokenStatistic.Services;
-using TokenStatistic.Theme;
+using Tokra.Models;
+using Tokra.Services;
+using Tokra.Theme;
 
-namespace TokenStatistic.UI;
+namespace Tokra.UI;
 
 public readonly record struct TrayMenuState(
     bool DashboardVisible,

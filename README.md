@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/TokenStatistic.png" width="92" alt="Tokra Logo" />
+  <img src="assets/Tokra.png" width="92" alt="Tokra Logo" />
   <h1>Tokra</h1>
   <p><strong>轻量、零依赖、100% 本地只读的 Windows AI 编程工具 Token 消耗与 Prompt Cache 实时统计面板</strong></p>
   <p>
@@ -52,7 +52,7 @@
 
 ### 4. 极低内存与秒级增量刷新
 - **实时文件监听**：通过 `FileSystemWatcher` + `1.2s` 防抖自动感知 Antigravity / Codex / dsh / Magpie 日志写入并触发增量刷新。
-- **毫秒级热启动**：采用固定 64 KB 字节流扫描与 BLOB 缓冲复用，并将按文件预聚合的日桶与会话元数据索引持久化至 `%LOCALAPPDATA%\TokenStatistic\collector-index-v3.json`，避免重复全量扫描历史大文件。
+- **毫秒级热启动**：采用固定 64 KB 字节流扫描与 BLOB 缓冲复用，并将按文件预聚合的日桶与会话元数据索引持久化至 `%LOCALAPPDATA%\Tokra\collector-index-v3.json`，避免重复全量扫描历史大文件。
 - **克制内存占用**：详情看板按需懒加载、关闭即销毁并温和修剪冷页工作集；配合 Workstation GC 与 `RetainVMGarbageCollection=false`，长期驻留系统托盘依然轻盈。
 
 ---
@@ -122,7 +122,7 @@ Tokra 全程以 **100% 本地只读** 方式采集各工具落盘记录，并针
 
 ### 环境要求
 - **操作系统**：Windows 10 / Windows 11（x64）
-- **运行成品**：直接运行 [`dist/TokenStatistic.exe`](dist/TokenStatistic.exe) 需本机已安装 [.NET 8 Windows Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)（或使用 `-SelfContained` 构建无依赖自包含版）
+- **运行成品**：直接运行 [`dist/Tokra.exe`](dist/Tokra.exe) 需本机已安装 [.NET 8 Windows Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)（或使用 `-SelfContained` 构建无依赖自包含版）
 - **从源码构建**：需要 [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
 
 ### 一键发布构建（含单元测试与冒烟验证）
@@ -142,14 +142,14 @@ Tokra 全程以 **100% 本地只读** 方式采集各工具落盘记录，并针
 
 `build.ps1` 会自动完成以下流程：
 1. 以 `Release` / `win-x64` 单文件模式发布到临时隔离目录 `obj\publish-<guid>`；
-2. 运行零依赖单元测试套件：`dotnet run --project tests\TokenStatistic.Tests\TokenStatistic.Tests.csproj -c Release`；
+2. 运行零依赖单元测试套件：`dotnet run --project tests\Tokra.Tests\Tokra.Tests.csproj -c Release`；
 3. 对临时成品执行 `--smoke-test` 冒烟校验（校验非负约束、缓存命中率边界及聚合一致性）；
-4. 全部通过后原子替换成品至 `dist\TokenStatistic.exe`，并清理临时构建目录。
+4. 全部通过后原子替换成品至 `dist\Tokra.exe`，并清理临时构建目录。
 
 单独运行单元测试：
 
 ```powershell
-dotnet run --project tests\TokenStatistic.Tests\TokenStatistic.Tests.csproj -c Release
+dotnet run --project tests\Tokra.Tests\Tokra.Tests.csproj -c Release
 ```
 
 ---
@@ -169,9 +169,9 @@ dotnet run --project tests\TokenStatistic.Tests\TokenStatistic.Tests.csproj -c R
 ## 项目结构
 
 ```text
-TokenStatistic/
+Tokra/
 ├── assets/                   # 应用图标源文件与嵌入资源（.ico / .png）
-├── dist/                     # 发布输出目录（保留框架依赖单文件 TokenStatistic.exe）
+├── dist/                     # 发布输出目录（保留框架依赖单文件 Tokra.exe）
 ├── docs/screenshots/         # README 展示截图
 ├── scripts/                  # 图标生成等辅助构建脚本
 ├── src/
@@ -183,7 +183,7 @@ TokenStatistic/
 │   └── UI/                   # 悬浮窗、托盘、主看板、4 大视图与 Win32 桌面守护
 ├── tests/                    # 零第三方依赖单元测试套件
 ├── build.ps1                 # 一键构建、测试、冒烟验证与原子发布脚本
-└── TokenStatistic.csproj     # .NET 8 WinForms 工程配置
+└── Tokra.csproj     # .NET 8 WinForms 工程配置
 ```
 
 ---
@@ -192,4 +192,4 @@ TokenStatistic/
 
 - **100% 本地只读**：仅读取本机磁盘上的历史对话与用量日志文件；SQLite 全程只读打开并启用 `query_only=ON`，绝不锁定、修改或删除任何 AI 工具的运行数据。
 - **零网络请求与零遥测**：不包含任何联网上报、埋点统计或在线更新检测逻辑，所有聚合与费用估算均在本地内存完成。
-- **透明的本地落盘**：仅在 `%LOCALAPPDATA%\TokenStatistic\` 下保存用户偏好（`settings.json`）与预聚合缓存（`collector-index-v3.json`）；开机自启仅在用户手动勾选时写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。
+- **透明的本地落盘**：仅在 `%LOCALAPPDATA%\Tokra\` 下保存用户偏好（`settings.json`）与预聚合缓存（`collector-index-v3.json`）；开机自启仅在用户手动勾选时写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。

@@ -4,7 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 
-namespace TokenStatistic.Models;
+namespace Tokra.Models;
 
 public enum ToolSource
 {

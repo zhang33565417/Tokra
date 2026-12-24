@@ -3,7 +3,7 @@
 using System;
 using System.Text;
 
-namespace TokenStatistic.Data;
+namespace Tokra.Data;
 
 /// <summary>
 /// Lightweight, zero-dependency Protobuf wire-format reader.

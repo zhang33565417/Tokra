@@ -2,9 +2,9 @@
 
 using System;
 using System.Globalization;
-using TokenStatistic.Models;
+using Tokra.Models;
 
-namespace TokenStatistic.Services;
+namespace Tokra.Services;
 
 /// <summary>
 /// 基于主流公开 API 定价表的本地等效费用与 Prompt Cache 节省额估算引擎（100% 本地纯计算，零网络请求）。

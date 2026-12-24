@@ -7,9 +7,9 @@ using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
-using TokenStatistic.Theme;
+using Tokra.Theme;
 
-namespace TokenStatistic.UI.Controls;
+namespace Tokra.UI.Controls;
 
 /// <summary>
 /// 现代化自绘 Tooltip 引擎（全面替代 WinForms 原生系统 ToolTip）：

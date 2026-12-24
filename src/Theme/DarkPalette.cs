@@ -7,9 +7,9 @@ using System.Drawing.Text;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using TokenStatistic.Models;
+using Tokra.Models;
 
-namespace TokenStatistic.Theme;
+namespace Tokra.Theme;
 
 public sealed record ThemePalette(
     AppThemeSkin Skin,
@@ -875,7 +875,7 @@ public static class DarkPalette
     /// </summary>
     public static void PaintAppLogo(Graphics g, RectangleF rect, int dpi)
     {
-        if (TokenStatistic.UI.AppIconFactory.TryPaintAppLogo(g, rect))
+        if (Tokra.UI.AppIconFactory.TryPaintAppLogo(g, rect))
         {
             return;
         }

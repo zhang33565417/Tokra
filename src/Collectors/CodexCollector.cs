@@ -9,10 +9,10 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
-using TokenStatistic.Models;
-using TokenStatistic.Services;
+using Tokra.Models;
+using Tokra.Services;
 
-namespace TokenStatistic.Collectors;
+namespace Tokra.Collectors;
 
 /// <summary>
 /// Collects token usage from Codex rollout JSONL files under sessions and archived_sessions.

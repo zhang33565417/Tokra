@@ -7,9 +7,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Win32;
-using TokenStatistic.Models;
+using Tokra.Models;
 
-namespace TokenStatistic.Services;
+namespace Tokra.Services;
 
 public sealed class AppSettings
 {
@@ -47,7 +47,7 @@ public sealed class AppSettings
 public sealed class AppSettingsStore
 {
     private const string RunRegistrySubKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string RunValueName = "TokenStatistic";
+    private const string RunValueName = "Tokra";
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -67,7 +67,7 @@ public sealed class AppSettingsStore
         else
         {
             var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            _settingsPath = Path.Combine(localAppData, "TokenStatistic", "settings.json");
+            _settingsPath = Path.Combine(localAppData, "Tokra", "settings.json");
         }
     }
 

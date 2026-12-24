@@ -1,7 +1,7 @@
 ﻿param(
     [string]$SourcePath = (Join-Path $PSScriptRoot '..\assets\icon.png'),
-    [string]$OutputPngPath = (Join-Path $PSScriptRoot '..\assets\TokenStatistic.png'),
-    [string]$OutputIcoPath = (Join-Path $PSScriptRoot '..\assets\TokenStatistic.ico'),
+    [string]$OutputPngPath = (Join-Path $PSScriptRoot '..\assets\Tokra.png'),
+    [string]$OutputIcoPath = (Join-Path $PSScriptRoot '..\assets\Tokra.ico'),
     [string]$PreviewSheetPath = ''
 )
 

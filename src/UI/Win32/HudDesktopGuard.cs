@@ -2,9 +2,9 @@
 
 using System;
 using System.Windows.Forms;
-using TokenStatistic.Models;
+using Tokra.Models;
 
-namespace TokenStatistic.UI.Win32;
+namespace Tokra.UI.Win32;
 
 /// <summary>
 /// 悬浮窗层级与抗“显示桌面”守护器：

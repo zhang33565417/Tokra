@@ -4,7 +4,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace TokenStatistic.Data;
+namespace Tokra.Data;
 
 /// <summary>
 /// Zero-dependency read-only SQLite reader backed by Windows built-in winsqlite3.dll.
