@@ -1,0 +1,17 @@
+bin/
+obj/
+tests/*/bin/
+tests/*/obj/
+/dist/*
+!/dist/TokenStatistic.exe
+/.agents/
+/.agent-hub/
+/.gstack/
+/.gstack-tools/
+/assets/icon.png
+.vs/
+*.user
+*.suo
+*.log
+Thumbs.db
+.DS_Store

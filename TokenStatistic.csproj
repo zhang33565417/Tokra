@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>TokenStatistic</AssemblyName>
+    <RootNamespace>TokenStatistic</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationDefaultFont>Microsoft YaHei UI, 9pt</ApplicationDefaultFont>
+    <!-- 低内存 Workstation GC 配置，对齐 MemLite 极简驻留风格 -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
+    <TieredCompilation>true</TieredCompilation>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+    <Version>1.0.0</Version>
+    <Product>Tokra</Product>
+    <Description>本机 AI 编程工具 Token 消耗与 Prompt Cache 命中率实时统计小组件</Description>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="Exists('assets\TokenStatistic.ico')">
+    <ApplicationIcon>assets\TokenStatistic.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="tests\**\*.cs" />
+    <EmbeddedResource Remove="tests\**\*" />
+    <None Remove="tests\**\*" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('assets\TokenStatistic.ico')">
+    <EmbeddedResource Include="assets\TokenStatistic.ico" LogicalName="TokenStatistic.AppIcon" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('assets\TokenStatistic.png')">
+    <EmbeddedResource Include="assets\TokenStatistic.png" LogicalName="TokenStatistic.AppLogoPng" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>TokenStatistic.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+</Project>
