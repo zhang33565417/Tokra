@@ -320,7 +320,8 @@ public sealed class OverviewPageView : Panel
             float thumbX = (Width - thumbW) * 0.5f;
 
             float ratio = (float)_viewportHeight / _contentHeight;
-            float thumbH = Math.Clamp(trackH * ratio, DarkPalette.Sf(34f, dpi), trackH);
+            float minThumbH = Math.Min(trackH, DarkPalette.Sf(34f, dpi));
+            float thumbH = Math.Clamp(trackH * ratio, minThumbH, trackH);
             float progress = (float)_scrollOffset / maxScroll;
             float thumbY = padY + (trackH - thumbH) * progress;
 

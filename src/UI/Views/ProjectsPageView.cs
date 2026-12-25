@@ -1583,7 +1583,7 @@ public sealed class ProjectsPageView : Panel
             int dpi = DeviceDpi;
             float trackPad = DarkPalette.Sf(4f, dpi);
             float trackH = Math.Max(20f, Height - trackPad * 2f);
-            float minThumbH = DarkPalette.Sf(36f, dpi);
+            float minThumbH = Math.Min(trackH, DarkPalette.Sf(36f, dpi));
             float thumbH = Math.Clamp(trackH * (_viewportHeight / (float)_contentHeight), minThumbH, trackH);
             int maxScroll = Math.Max(1, _contentHeight - _viewportHeight);
             float ratio = Math.Clamp(_scrollOffset / (float)maxScroll, 0f, 1f);

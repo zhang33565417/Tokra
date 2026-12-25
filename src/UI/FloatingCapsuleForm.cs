@@ -811,10 +811,15 @@ public sealed class FloatingCapsuleForm : Form
                 _boundsAnimating = false;
                 _visualMode = HudVisualMode.CompactCapsule;
                 Size compactSize = GetCompactSize();
-                // 保持胶囊贴合鼠标抓握位置，不发生视觉瞬移
-                int alignedX = Math.Clamp(current.X - compactSize.Width / 2, _dragAnchorStart.X - compactSize.Width, current.X);
-                int alignedY = Math.Clamp(current.Y - compactSize.Height / 2, _dragAnchorStart.Y - compactSize.Height, current.Y);
-                _dragAnchorStart = new Point(alignedX, alignedY);
+                Rectangle work = Screen.FromPoint(current).WorkingArea;
+                // 保持胶囊尽量贴近原位置且稳稳握在鼠标下，避免向上/向左展开或贴边态拖拽时 Clamp 区间倒置
+                _dragAnchorStart = HudLayoutMath.ComputeDragCollapseAnchor(
+                    current,
+                    _dragAnchorStart,
+                    compactSize,
+                    work,
+                    DarkPalette.S(16f, DeviceDpi),
+                    DarkPalette.S(10f, DeviceDpi));
                 _dragStartScreen = current;
                 dx = 0;
                 dy = 0;
@@ -2165,7 +2170,13 @@ public sealed class FloatingCapsuleForm : Form
     private static GraphicsPath CreateStripPath(RectangleF rect, HudDockEdge edge, float radius)
     {
         var path = new GraphicsPath();
-        float r = Math.Clamp(radius, 0f, Math.Min(rect.Width, rect.Height) * 0.5f);
+        if (rect.Width <= 0f || rect.Height <= 0f)
+        {
+            return path;
+        }
+
+        float maxRadius = Math.Max(0f, Math.Min(rect.Width, rect.Height) * 0.5f);
+        float r = Math.Clamp(radius, 0f, maxRadius);
         if (r <= 0.5f)
         {
             path.AddRectangle(rect);

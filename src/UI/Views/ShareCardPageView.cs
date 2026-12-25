@@ -1505,7 +1505,8 @@ public sealed class ShareCardPageView : Panel
 
     private static PointF[] BuildPerimeterPoints(RectangleF rect, float radius)
     {
-        float r = Math.Clamp(radius, 1f, Math.Min(rect.Width, rect.Height) * 0.48f);
+        float maxRadius = Math.Max(0f, Math.Min(rect.Width, rect.Height) * 0.48f);
+        float r = Math.Clamp(radius, Math.Min(1f, maxRadius), maxRadius);
         float topLen = Math.Max(0f, rect.Width - 2f * r);
         float sideLen = Math.Max(0f, rect.Height - 2f * r);
         float arcLen = (float)(Math.PI * 0.5 * r);
@@ -2000,7 +2001,7 @@ public sealed class ShareCardPageView : Panel
     {
         int dstW = _stageBounds.Width;
         int dstH = _stageBounds.Height;
-        if (dstW <= 2 || dstH <= 2 || srcW < 4 || srcH < 4)
+        if (dstW <= 2 || dstH <= 2 || srcW < 6 || srcH < 6)
         {
             return false;
         }
@@ -2095,6 +2096,11 @@ public sealed class ShareCardPageView : Panel
         outMinY = 0;
         outMaxY = -1;
 
+        if (srcW < 6 || srcH < 6 || dstW <= 0 || dstH <= 0)
+        {
+            return false;
+        }
+
         double dx1 = p1.X - p2.X;
         double dx2 = p3.X - p2.X;
         double sx = p0.X - p1.X + p2.X - p3.X;
@@ -2144,7 +2150,8 @@ public sealed class ShareCardPageView : Panel
         double centerY = srcH * 0.5;
         double extX = Math.Max(2.0, srcW * 0.5 - 1.0);
         double extY = Math.Max(2.0, srcH * 0.5 - 1.0);
-        double rad = Math.Clamp(cardRadPx, 1.0, Math.Min(extX, extY) * 0.48);
+        double maxRad = Math.Max(0.0, Math.Min(extX, extY) * 0.48);
+        double rad = Math.Clamp(cardRadPx, Math.Min(1.0, maxRad), maxRad);
         double innerX = extX - rad;
         double innerY = extY - rad;
         const double aaHalf = 0.62;

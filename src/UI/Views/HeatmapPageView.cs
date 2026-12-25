@@ -1274,7 +1274,8 @@ public sealed class HeatmapPageView : Panel
             float trackH = Math.Max(20f, Height - padY * 2f);
             float thumbW = DarkPalette.Sf(5.5f, dpi);
             float thumbX = (Width - thumbW) * 0.5f;
-            float thumbH = Math.Clamp(trackH * ((float)_viewportHeight / _contentHeight), DarkPalette.Sf(34f, dpi), trackH);
+            float minThumbH = Math.Min(trackH, DarkPalette.Sf(34f, dpi));
+            float thumbH = Math.Clamp(trackH * ((float)_viewportHeight / _contentHeight), minThumbH, trackH);
             float thumbY = padY + (trackH - thumbH) * ((float)_scrollOffset / maxScroll);
             _thumbRect = new RectangleF(thumbX, thumbY, thumbW, thumbH);
 

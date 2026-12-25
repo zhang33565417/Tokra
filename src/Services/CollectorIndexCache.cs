@@ -327,7 +327,8 @@ public sealed class CollectorIndexCache : IDisposable
             return;
         }
 
-        int waitMs = Math.Clamp((int)(_persistDebounceMs - elapsed), 1000, _persistDebounceMs);
+        int minWaitMs = Math.Min(1000, _persistDebounceMs);
+        int waitMs = Math.Clamp((int)(_persistDebounceMs - elapsed), minWaitMs, _persistDebounceMs);
         if (_flushTimer is null)
         {
             _flushTimer = new System.Threading.Timer(_ => Flush(forceImmediate: true), null, waitMs, Timeout.Infinite);

@@ -39,6 +39,7 @@ internal static class Program
             ("13. HudLayoutMath_SnapExpandStripFullscreenOpacityAndTtlColors", TestHudLayoutMathAsync),
             ("14. AuditFixes_MagpieCacheNoFalseHeavyParseAndDshHudActivity", TestAuditMagpieCacheAndDshActivityAsync),
             ("15. AuditFixes_AgyPrimaryContextAndOver30SessionsTracking", TestAuditAgyContextAndSessionsTrackingAsync),
+            ("16. BugFix_HudDragCollapseClampAndShortDebounce", TestHudDragCollapseClampAndShortDebounceAsync),
         };
 
         foreach (var (name, action) in tests)
@@ -1625,6 +1626,67 @@ internal static class Program
         AssertTrue(
             snap.Analytics.SessionList.Any(s => string.Equals(s.WorkspacePath, @"D:\Projects\LegacyRepo", StringComparison.OrdinalIgnoreCase)),
             "Oldest project session remains filterable when clicking its project card");
+    }
+
+    /// <summary>
+    /// 回归验证：
+    /// 1) 复现真实崩溃参数（CapsuleY=950, compactH=45 => 950-45=905 > cursorY=864），展开态/贴边态拖拽不再抛出 ArgumentException；
+    /// 2) 鼠标位于原胶囊区域内拖动时保持 0px 瞬移，位于展开详情上方/左侧时胶囊平滑贴住鼠标且不溢出工作区；
+    /// 3) 多屏负坐标与极小尺寸/大抓握边距边界安全；
+    /// 4) CollectorIndexCache 在短防抖值 (<1000ms) 下连续落盘不触发 Math.Clamp 区间倒置。
+    /// </summary>
+    private static Task TestHudDragCollapseClampAndShortDebounceAsync()
+    {
+        var workArea = new Rectangle(0, 0, 2560, 1400);
+        var compactSize = new Size(330, 45);
+        var anchorStart = new Point(2230, 950);
+
+        // 1) 精确复现现场：向上展开卡片后鼠标在 Y=864 处拖拽（旧代码 Math.Clamp(..., 905, 864) 崩溃）
+        var upwardCursor = new Point(2320, 864);
+        Point collapsedUp = HudLayoutMath.ComputeDragCollapseAnchor(upwardCursor, anchorStart, compactSize, workArea, gripPaddingX: 24, gripPaddingY: 15);
+        var collapsedUpRect = new Rectangle(collapsedUp, compactSize);
+        AssertEqual(2230, collapsedUp.X, "Upward drag preserves horizontal anchor without jump");
+        AssertTrue(collapsedUpRect.Contains(upwardCursor), "Upward drag keeps cursor inside collapsed capsule");
+        AssertTrue(workArea.Contains(collapsedUpRect), "Upward drag stays inside workArea");
+
+        // 2) 向左且向上超出原锚点拖拽（横纵双向旧 Clamp 都会倒置）
+        var topLeftCursor = new Point(2050, 820);
+        Point collapsedTL = HudLayoutMath.ComputeDragCollapseAnchor(topLeftCursor, anchorStart, compactSize, workArea, gripPaddingX: 24, gripPaddingY: 15);
+        var collapsedTLRect = new Rectangle(collapsedTL, compactSize);
+        AssertTrue(collapsedTLRect.Contains(topLeftCursor), "Top-left drag keeps cursor inside collapsed capsule");
+        AssertTrue(workArea.Contains(collapsedTLRect), "Top-left drag stays inside workArea");
+
+        // 3) 直接在原胶囊区域内拖拽保持 0px 瞬移
+        var insideCursor = new Point(2360, 972);
+        Point collapsedInside = HudLayoutMath.ComputeDragCollapseAnchor(insideCursor, anchorStart, compactSize, workArea, gripPaddingX: 24, gripPaddingY: 15);
+        AssertEqual(anchorStart, collapsedInside, "Drag inside original capsule preserves anchor with zero jump");
+
+        // 4) 多屏左侧负坐标工作区拖拽
+        var leftMonitorWork = new Rectangle(-1920, 0, 1920, 1040);
+        var leftAnchor = new Point(-330, 600);
+        var leftCursor = new Point(-1850, 120);
+        Point collapsedLeftMon = HudLayoutMath.ComputeDragCollapseAnchor(leftCursor, leftAnchor, compactSize, leftMonitorWork, gripPaddingX: 24, gripPaddingY: 15);
+        var collapsedLeftMonRect = new Rectangle(collapsedLeftMon, compactSize);
+        AssertTrue(collapsedLeftMonRect.Contains(leftCursor), "Negative-coordinate monitor drag keeps cursor inside capsule");
+        AssertTrue(leftMonitorWork.Contains(collapsedLeftMonRect), "Negative-coordinate monitor drag stays inside workArea");
+
+        // 5) 极小尺寸 + 超大 gripPadding 不抛异常
+        Point tiny = HudLayoutMath.ComputeDragCollapseAnchor(new Point(100, 100), new Point(500, 500), new Size(8, 6), workArea, gripPaddingX: 100, gripPaddingY: 100);
+        AssertTrue(workArea.Contains(new Rectangle(tiny, new Size(8, 6))), "Tiny capsule with oversized padding stays valid");
+
+        // 6) CollectorIndexCache 短防抖（< 1000ms）二次写入不抛 Math.Clamp 异常
+        using var dir = new TempDirectory();
+        string cachePath = Path.Combine(dir.Root, "short-debounce-cache.json");
+        using (var cache = new CollectorIndexCache(cachePath, persistDebounceMs: 200))
+        {
+            var data = cache.Load();
+            cache.Save(data);
+            cache.UpdateMagpie(null, deferPersist: false);
+            cache.Flush(forceImmediate: true);
+        }
+
+        AssertTrue(File.Exists(cachePath), "Short-debounce CollectorIndexCache persisted safely");
+        return Task.CompletedTask;
     }
 
     private static DateTimeOffset GetLocalNoon(DateTime localDate)

@@ -92,6 +92,40 @@ internal static class HudLayoutMath
     }
 
     /// <summary>
+    /// 当悬浮窗从展开态、贴边细光条或过渡动画中开始拖拽并即时收起为极简胶囊时，
+    /// 计算既尽量贴近原胶囊锚点、又确保鼠标指针稳稳落在胶囊内部且位于工作区内的胶囊左上角坐标。
+    /// </summary>
+    public static Point ComputeDragCollapseAnchor(
+        Point currentCursor,
+        Point dragAnchorStart,
+        Size compactSize,
+        Rectangle workArea,
+        int gripPaddingX = 16,
+        int gripPaddingY = 10)
+    {
+        int width = Math.Max(1, compactSize.Width);
+        int height = Math.Max(1, compactSize.Height);
+        int padX = Math.Clamp(gripPaddingX, 0, width / 2);
+        int padY = Math.Clamp(gripPaddingY, 0, height / 2);
+
+        // 恒满足 minX <= maxX、minY <= maxY，彻底避免向上/向左展开或贴边态拖拽时 Clamp 区间倒置
+        int minX = currentCursor.X - width + padX;
+        int maxX = currentCursor.X - padX;
+        int minY = currentCursor.Y - height + padY;
+        int maxY = currentCursor.Y - padY;
+
+        int alignedX = Math.Clamp(dragAnchorStart.X, minX, maxX);
+        int alignedY = Math.Clamp(dragAnchorStart.Y, minY, maxY);
+
+        return ClampAndSnapCapsule(
+            new Point(alignedX, alignedY),
+            new Size(width, height),
+            workArea,
+            snapDistancePx: 0,
+            allowSnap: false).Location;
+    }
+
+    /// <summary>
     /// 根据极简胶囊当前在屏幕中的位置，自动向屏幕内侧展开详情面板（确保不溢出工作区且覆盖原胶囊区域）。
     /// </summary>
     public static ExpandedLayoutResult ComputeExpandedBounds(
