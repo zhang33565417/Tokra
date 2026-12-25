@@ -42,6 +42,11 @@ public sealed class AppSettings
     public AppThemeSkin ThemeSkin { get; set; } = AppThemeSkin.Obsidian;
     public bool StartWithWindows { get; set; } = false;
     public double DailyBudgetUsd { get; set; } = 30.0;
+    public int? DashboardX { get; set; }
+    public int? DashboardY { get; set; }
+    public int? DashboardWidth { get; set; }
+    public int? DashboardHeight { get; set; }
+    public bool DashboardMaximized { get; set; } = false;
 }
 
 public sealed class AppSettingsStore
@@ -181,7 +186,7 @@ public sealed class AppSettingsStore
     }
 
     [SupportedOSPlatform("windows")]
-    public bool IsAutoStartEnabled()
+    public bool IsAutoStartEnabled(string? expectedExePath = null)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -192,7 +197,19 @@ public sealed class AppSettingsStore
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunRegistrySubKey, writable: false);
             var value = key?.GetValue(RunValueName) as string;
-            return !string.IsNullOrWhiteSpace(value);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(expectedExePath))
+            {
+                return true;
+            }
+
+            string registered = value.Trim().Trim('"');
+            string expected = expectedExePath.Trim().Trim('"');
+            return string.Equals(registered, expected, StringComparison.OrdinalIgnoreCase);
         }
         catch
         {

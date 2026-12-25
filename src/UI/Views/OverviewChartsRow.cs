@@ -27,6 +27,8 @@ public sealed class OverviewChartsRow : Panel
     private readonly TrendMonitorCard _trendCard;
     private readonly SourceQuotaCard _sourceCard;
 
+    public event Action? BudgetEditRequested;
+
     public OverviewChartsRow(ThemedToolTip sharedToolTip)
     {
         DoubleBuffered = true;
@@ -38,7 +40,8 @@ public sealed class OverviewChartsRow : Panel
         BackColor = DarkPalette.WindowBg;
 
         _trendCard = new TrendMonitorCard(sharedToolTip);
-        _sourceCard = new SourceQuotaCard();
+        _sourceCard = new SourceQuotaCard(sharedToolTip);
+        _sourceCard.BudgetEditRequested += () => BudgetEditRequested?.Invoke();
 
         Controls.AddRange([_trendCard, _sourceCard]);
     }
@@ -128,7 +131,7 @@ public sealed class OverviewChartsRow : Panel
         private TokenSnapshot? _snapshot;
         private TokenUnitMode _unitMode = TokenUnitMode.Chinese;
         private TrendChartMode _chartMode = TrendChartMode.HourlyLine;
-        private int _hoveredHour = -1;
+        private int _hoveredSlot = -1;
         private bool _cardHovered;
         private RectangleF _plotRect;
 
@@ -146,7 +149,7 @@ public sealed class OverviewChartsRow : Panel
 
             _modeBar = new SegmentedPillBar<TrendChartMode>(
                 [
-                    new SegmentItem<TrendChartMode>(TrendChartMode.HourlyLine, "按小时"),
+                    new SegmentItem<TrendChartMode>(TrendChartMode.HourlyLine, "趋势曲线"),
                     new SegmentItem<TrendChartMode>(TrendChartMode.StackedBySource, "按来源堆叠")
                 ],
                 _chartMode,
@@ -222,26 +225,72 @@ public sealed class OverviewChartsRow : Panel
             Invalidate();
         }
 
+        private bool IsMultiDayDailyMode(out IReadOnlyList<DailyBucketSummary> dailySlice)
+        {
+            if (_snapshot is not null
+                && _snapshot.Range != TimeRangePreset.Today
+                && _snapshot.Analytics?.RangeDailySeries is { Count: >= 2 } series)
+            {
+                const int maxDailyBars = 31;
+                if (series.Count > maxDailyBars)
+                {
+                    var trimmed = new List<DailyBucketSummary>(maxDailyBars);
+                    for (int i = series.Count - maxDailyBars; i < series.Count; i++)
+                    {
+                        trimmed.Add(series[i]);
+                    }
+
+                    dailySlice = trimmed;
+                }
+                else
+                {
+                    dailySlice = series;
+                }
+
+                return true;
+            }
+
+            dailySlice = Array.Empty<DailyBucketSummary>();
+            return false;
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            int nextHour = -1;
-            if (_plotRect.Width > 10f && _plotRect.Contains(e.Location))
+            bool multiDay = IsMultiDayDailyMode(out var dailySlice);
+            int slotCount = multiDay ? dailySlice.Count : 24;
+
+            int nextSlot = -1;
+            if (_plotRect.Width > 10f && slotCount > 0 && _plotRect.Contains(e.Location))
             {
-                float step = _plotRect.Width / 24f;
-                nextHour = Math.Clamp((int)((e.X - _plotRect.X) / step), 0, 23);
+                float step = _plotRect.Width / slotCount;
+                nextSlot = Math.Clamp((int)((e.X - _plotRect.X) / step), 0, slotCount - 1);
             }
 
-            if (nextHour != _hoveredHour)
+            if (nextSlot != _hoveredSlot)
             {
-                _hoveredHour = nextHour;
+                _hoveredSlot = nextSlot;
                 Invalidate();
             }
 
-            var hours = _snapshot?.Analytics?.ByHour;
-            if (nextHour >= 0 && nextHour < 24 && hours is { Count: 24 })
+            if (multiDay)
             {
-                _toolTip.ShowDynamic(this, BuildHourTipText(hours[nextHour]), Cursor.Position);
+                if (nextSlot >= 0 && nextSlot < dailySlice.Count)
+                {
+                    _toolTip.ShowDynamic(this, BuildDayTipText(dailySlice[nextSlot]), Cursor.Position);
+                }
+                else
+                {
+                    _toolTip.HideDynamic(this);
+                }
+
+                return;
+            }
+
+            var hours = _snapshot?.Analytics?.ByHour;
+            if (nextSlot >= 0 && nextSlot < 24 && hours is { Count: 24 })
+            {
+                _toolTip.ShowDynamic(this, BuildHourTipText(hours[nextSlot]), Cursor.Position);
             }
             else
             {
@@ -254,7 +303,7 @@ public sealed class OverviewChartsRow : Panel
             base.OnMouseLeave(e);
             _toolTip.HideDynamic(this);
             _cardHovered = false;
-            _hoveredHour = -1;
+            _hoveredSlot = -1;
             Invalidate();
         }
 
@@ -272,14 +321,19 @@ public sealed class OverviewChartsRow : Panel
             float titleTop = card.Y + DarkPalette.Sf(15f, dpi);
             float maxTitleW = Math.Max(80f, _modeBar.Left - padX - DarkPalette.Sf(10f, dpi));
 
+            bool multiDay = IsMultiDayDailyMode(out var dailySlice);
             string rangeHint = _snapshot?.Range switch
             {
                 TimeRangePreset.Today => "今日 24 小时",
-                TimeRangePreset.Last7Days => "近 7 天分时",
-                TimeRangePreset.Last30Days => "近 30 天分时",
-                TimeRangePreset.AllTime => "全历史分时",
+                TimeRangePreset.Last7Days => multiDay ? "近 7 天逐日" : "近 7 天分时",
+                TimeRangePreset.Last30Days => multiDay ? "近 30 天逐日" : "近 30 天分时",
+                TimeRangePreset.AllTime => multiDay ? "近期逐日" : "全历史分时",
                 _ => "24 小时"
             };
+
+            string subtitleText = multiDay
+                ? $"悬停查看每日缓存读取、新输入与工具构成（共展示 {dailySlice.Count} 个活跃日）"
+                : "悬停查看各时段缓存读取、新输入与输出分布（基于本地真实小时桶）";
 
             using (var titleFont = DarkPalette.CreateUiPixelFont(13f, dpi, FontStyle.Bold))
             using (var titleBrush = new SolidBrush(DarkPalette.TextPrimary))
@@ -292,11 +346,11 @@ public sealed class OverviewChartsRow : Panel
             using (var subBrush = new SolidBrush(DarkPalette.TextMuted))
             using (var sfL = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Near, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
             {
-                g.DrawString("悬停查看各时段缓存读取、新输入与输出分布（基于本地真实小时桶）", subFont, subBrush, new RectangleF(padX, titleTop + DarkPalette.Sf(20f, dpi), maxTitleW, DarkPalette.Sf(16f, dpi)), sfL);
+                g.DrawString(subtitleText, subFont, subBrush, new RectangleF(padX, titleTop + DarkPalette.Sf(20f, dpi), maxTitleW, DarkPalette.Sf(16f, dpi)), sfL);
             }
 
-            // 绘图区域坐标（左侧为极简 Y 轴刻度预留 44px）
-            float yAxisW = DarkPalette.Sf(44f, dpi);
+            // 绘图区域坐标（左侧为极简 Y 轴整洁刻度预留 48px）
+            float yAxisW = DarkPalette.Sf(48f, dpi);
             float plotTop = card.Y + DarkPalette.Sf(62f, dpi);
             float footerH = DarkPalette.Sf(34f, dpi);
             float xAxisH = DarkPalette.Sf(22f, dpi);
@@ -306,21 +360,26 @@ public sealed class OverviewChartsRow : Panel
 
             var hours = _snapshot?.Analytics?.ByHour;
             long maxTokens = 0;
-            if (hours is { Count: 24 })
+            if (multiDay)
+            {
+                for (int i = 0; i < dailySlice.Count; i++)
+                {
+                    if (dailySlice[i].TotalTokens > maxTokens) maxTokens = dailySlice[i].TotalTokens;
+                }
+            }
+            else if (hours is { Count: 24 })
             {
                 for (int h = 0; h < 24; h++)
                 {
-                    if (hours[h].TotalTokens > maxTokens)
-                    {
-                        maxTokens = hours[h].TotalTokens;
-                    }
+                    if (hours[h].TotalTokens > maxTokens) maxTokens = hours[h].TotalTokens;
                 }
             }
 
-            double scaleMax = maxTokens > 0 ? maxTokens * 1.15 : 1.0;
+            // 采用整洁 Nice Ceiling 刻度（告别 4247.3万 这类难心算的小数刻度）
+            double scaleMax = maxTokens > 0 ? ComputeNiceCeiling(maxTokens) : 1.0;
 
-            // 水平 4 条辅助虚线 + 极简左侧 50% / 100% 量级刻度
-            using (var gridPen = new Pen(DarkPalette.WithAlpha(DarkPalette.TextMuted, DarkPalette.Current.IsLight ? 45 : 35), 1f) { DashPattern = [3f, 4f] })
+            // 水平 4 条辅助虚线 + 左侧整洁 50% / 100% 量级刻度
+            using (var gridPen = new Pen(DarkPalette.WithAlpha(DarkPalette.TextMuted, DarkPalette.Current.IsLight ? 68 : 40), 1f) { DashPattern = [3f, 4f] })
             using (var yFont = DarkPalette.CreateUiPixelFont(9.2f, dpi, FontStyle.Regular))
             using (var yBrush = new SolidBrush(DarkPalette.TextMuted))
             using (var sfY = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
@@ -334,7 +393,7 @@ public sealed class OverviewChartsRow : Panel
                     if (maxTokens > 0 && (Math.Abs(r - 0.50f) < 0.01f || Math.Abs(r - 1.0f) < 0.01f))
                     {
                         long tickVal = (long)Math.Round(scaleMax * r);
-                        string tickLabel = TokenAggregatorService.FormatTokens(tickVal, _unitMode);
+                        string tickLabel = FormatAxisTokens(tickVal, _unitMode);
                         g.DrawString(tickLabel, yFont, yBrush, new RectangleF(padX, gy - DarkPalette.Sf(7f, dpi), yAxisW - DarkPalette.Sf(6f, dpi), DarkPalette.Sf(14f, dpi)), sfY);
                     }
                 }
@@ -348,10 +407,23 @@ public sealed class OverviewChartsRow : Panel
                 g.DrawLine(basePen, _plotRect.Left, _plotRect.Bottom, _plotRect.Right, _plotRect.Bottom);
             }
 
-            float stepX = _plotRect.Width / 24f;
-
-            if (hours is { Count: 24 } && maxTokens > 0)
+            if (multiDay && maxTokens > 0)
             {
+                float stepX = _plotRect.Width / dailySlice.Count;
+                if (_chartMode == TrendChartMode.HourlyLine)
+                {
+                    PaintDailyAreaLine(g, dailySlice, scaleMax, stepX, dpi);
+                }
+                else
+                {
+                    PaintDailyStackedBars(g, dailySlice, scaleMax, stepX, dpi);
+                }
+
+                PaintDailyXAxis(g, dailySlice, stepX, dpi);
+            }
+            else if (!multiDay && hours is { Count: 24 } && maxTokens > 0)
+            {
+                float stepX = _plotRect.Width / 24f;
                 if (_chartMode == TrendChartMode.HourlyLine)
                 {
                     PaintHourlyAreaLine(g, hours, scaleMax, stepX, dpi);
@@ -360,37 +432,192 @@ public sealed class OverviewChartsRow : Panel
                 {
                     PaintStackedSourceBars(g, hours, scaleMax, stepX, dpi);
                 }
+
+                PaintHourlyXAxis(g, stepX, dpi);
             }
             else
             {
                 using var emptyFont = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Regular);
                 using var emptyBrush = new SolidBrush(DarkPalette.TextMuted);
                 using var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                g.DrawString("当前筛选范围暂无小时级用量记录", emptyFont, emptyBrush, _plotRect, sfC);
+                g.DrawString("当前筛选范围暂无用量趋势记录", emptyFont, emptyBrush, _plotRect, sfC);
+                PaintHourlyXAxis(g, _plotRect.Width / 24f, dpi);
             }
 
-            // X 轴整点刻度
-            int[] xTicks = [0, 4, 8, 12, 16, 20, 23];
-            using (var axisFont = DarkPalette.CreateUiPixelFont(9.8f, dpi, FontStyle.Regular))
-            using (var axisBrush = new SolidBrush(DarkPalette.TextMuted))
-            using (var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-            {
-                float labelY = _plotRect.Bottom + DarkPalette.Sf(4f, dpi);
-                foreach (int h in xTicks)
-                {
-                    float cx = _plotRect.X + h * stepX + stepX * 0.5f;
-                    g.DrawString($"{h:D2}:00", axisFont, axisBrush, new RectangleF(cx - DarkPalette.Sf(20f, dpi), labelY, DarkPalette.Sf(40f, dpi), DarkPalette.Sf(15f, dpi)), sfC);
-                }
-            }
-
-            // 底部分隔线与图例 + 峰值时段
+            // 底部分隔线与图例 + 峰值时段/峰值日
             float footerY = card.Bottom - footerH;
             using (var sepPen = new Pen(DarkPalette.BorderSubtle, 1f))
             {
                 g.DrawLine(sepPen, padX, footerY, card.Right - padX, footerY);
             }
 
-            PaintChartFooter(g, card, padX, footerY, footerH, dpi);
+            PaintChartFooter(g, card, padX, footerY, footerH, multiDay, dailySlice, dpi);
+        }
+
+        private static long ComputeNiceCeiling(long maxVal)
+        {
+            double target = Math.Max(1.0, maxVal * 1.12);
+            double exp = Math.Floor(Math.Log10(target));
+            double mag = Math.Pow(10.0, exp);
+            double norm = target / mag;
+            double nice = norm <= 1.0 ? 1.0
+                : norm <= 1.2 ? 1.2
+                : norm <= 1.5 ? 1.5
+                : norm <= 2.0 ? 2.0
+                : norm <= 2.5 ? 2.5
+                : norm <= 3.0 ? 3.0
+                : norm <= 4.0 ? 4.0
+                : norm <= 5.0 ? 5.0
+                : norm <= 6.0 ? 6.0
+                : norm <= 8.0 ? 8.0 : 10.0;
+            return (long)Math.Ceiling(nice * mag);
+        }
+
+        private static string FormatAxisTokens(long val, TokenUnitMode unitMode)
+        {
+            string raw = TokenAggregatorService.FormatTokens(val, unitMode);
+            return raw.Replace(".0万", "万", StringComparison.Ordinal)
+                .Replace(".00亿", "亿", StringComparison.Ordinal)
+                .Replace(".0M", "M", StringComparison.Ordinal)
+                .Replace(".0K", "K", StringComparison.Ordinal)
+                .Replace(".00B", "B", StringComparison.Ordinal);
+        }
+
+        private void PaintHourlyXAxis(Graphics g, float stepX, int dpi)
+        {
+            int[] xTicks = [0, 4, 8, 12, 16, 20, 23];
+            using var axisFont = DarkPalette.CreateUiPixelFont(9.6f, dpi, FontStyle.Regular);
+            using var axisBrush = new SolidBrush(DarkPalette.TextMuted);
+            using var tickPen = new Pen(DarkPalette.Border, 1f);
+            using var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            float labelY = _plotRect.Bottom + DarkPalette.Sf(5f, dpi);
+            foreach (int h in xTicks)
+            {
+                float cx = _plotRect.X + h * stepX + stepX * 0.5f;
+                g.DrawLine(tickPen, cx, _plotRect.Bottom, cx, _plotRect.Bottom + DarkPalette.Sf(3f, dpi));
+                g.DrawString($"{h:D2}:00", axisFont, axisBrush, new RectangleF(cx - DarkPalette.Sf(20f, dpi), labelY, DarkPalette.Sf(40f, dpi), DarkPalette.Sf(15f, dpi)), sfC);
+            }
+        }
+
+        private void PaintDailyXAxis(Graphics g, IReadOnlyList<DailyBucketSummary> days, float stepX, int dpi)
+        {
+            int n = days.Count;
+            if (n == 0) return;
+            int maxLabels = Math.Min(n, 7);
+            using var axisFont = DarkPalette.CreateUiPixelFont(9.5f, dpi, FontStyle.Regular);
+            using var axisBrush = new SolidBrush(DarkPalette.TextMuted);
+            using var tickPen = new Pen(DarkPalette.Border, 1f);
+            using var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            float labelY = _plotRect.Bottom + DarkPalette.Sf(5f, dpi);
+
+            var picked = new HashSet<int>();
+            for (int k = 0; k < maxLabels; k++)
+            {
+                int idx = maxLabels == 1 ? 0 : (int)Math.Round(k * (n - 1) / (double)(maxLabels - 1));
+                if (!picked.Add(idx)) continue;
+                float cx = _plotRect.X + idx * stepX + stepX * 0.5f;
+                g.DrawLine(tickPen, cx, _plotRect.Bottom, cx, _plotRect.Bottom + DarkPalette.Sf(3f, dpi));
+                string lbl = days[idx].DateKey.Length >= 10 ? days[idx].DateKey[5..] : days[idx].DateKey;
+                g.DrawString(lbl, axisFont, axisBrush, new RectangleF(cx - DarkPalette.Sf(22f, dpi), labelY, DarkPalette.Sf(44f, dpi), DarkPalette.Sf(15f, dpi)), sfC);
+            }
+        }
+
+        private void PaintDailyAreaLine(Graphics g, IReadOnlyList<DailyBucketSummary> days, double scaleMax, float stepX, int dpi)
+        {
+            int n = days.Count;
+            var pts = new PointF[n];
+            int peakIdx = 0;
+            for (int i = 0; i < n; i++)
+            {
+                float x = _plotRect.X + i * stepX + stepX * 0.5f;
+                float norm = (float)(days[i].TotalTokens / scaleMax);
+                float y = _plotRect.Bottom - norm * (_plotRect.Height - DarkPalette.Sf(6f, dpi));
+                pts[i] = new PointF(x, y);
+                if (days[i].TotalTokens > days[peakIdx].TotalTokens) peakIdx = i;
+            }
+
+            Color lineColor = DarkPalette.Accent;
+            using var areaPath = new GraphicsPath();
+            areaPath.AddLines(pts);
+            areaPath.AddLine(pts[^1].X, _plotRect.Bottom, pts[0].X, _plotRect.Bottom);
+            areaPath.CloseFigure();
+
+            using (var grad = new LinearGradientBrush(_plotRect, DarkPalette.WithAlpha(lineColor, DarkPalette.Current.IsLight ? 68 : 96), DarkPalette.WithAlpha(lineColor, 4), LinearGradientMode.Vertical))
+            {
+                g.FillPath(grad, areaPath);
+            }
+
+            using var linePen = new Pen(lineColor, Math.Max(2f, DarkPalette.Sf(2.3f, dpi)))
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+            g.DrawLines(linePen, pts);
+
+            if (_hoveredSlot != peakIdx && days[peakIdx].TotalTokens > 0)
+            {
+                PointF pk = pts[peakIdx];
+                float pkDot = DarkPalette.Sf(3.2f, dpi);
+                using (var db = new SolidBrush(lineColor))
+                {
+                    g.FillEllipse(db, pk.X - pkDot, pk.Y - pkDot, pkDot * 2f, pkDot * 2f);
+                }
+
+                string pkLabel = TokenAggregatorService.FormatTokens(days[peakIdx].TotalTokens, _unitMode);
+                using var pkFont = DarkPalette.CreateUiPixelFont(9.4f, dpi, FontStyle.Bold);
+                using var pkBrush = new SolidBrush(lineColor);
+                using var sfC = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+                float lw = g.MeasureString(pkLabel, pkFont, 200, StringFormat.GenericTypographic).Width + DarkPalette.Sf(10f, dpi);
+                float lx = Math.Clamp(pk.X - lw * 0.5f, _plotRect.Left, Math.Max(_plotRect.Left, _plotRect.Right - lw));
+                float ly = Math.Max(_plotRect.Top - DarkPalette.Sf(4f, dpi), pk.Y - DarkPalette.Sf(19f, dpi));
+                g.DrawString(pkLabel, pkFont, pkBrush, new RectangleF(lx, ly, lw, DarkPalette.Sf(14f, dpi)), sfC);
+            }
+
+            if (_hoveredSlot >= 0 && _hoveredSlot < n)
+            {
+                PointF p = pts[_hoveredSlot];
+                using var guide = new Pen(DarkPalette.WithAlpha(lineColor, 120), 1f) { DashPattern = [3f, 3f] };
+                g.DrawLine(guide, p.X, _plotRect.Top, p.X, _plotRect.Bottom);
+
+                float haloR = DarkPalette.Sf(7.5f, dpi);
+                using var halo = new SolidBrush(DarkPalette.WithAlpha(lineColor, 55));
+                g.FillEllipse(halo, p.X - haloR, p.Y - haloR, haloR * 2f, haloR * 2f);
+
+                float dotR = DarkPalette.Sf(4f, dpi);
+                using var inner = new SolidBrush(DarkPalette.WindowBg);
+                using var ring = new Pen(lineColor, DarkPalette.Sf(2.2f, dpi));
+                g.FillEllipse(inner, p.X - dotR, p.Y - dotR, dotR * 2f, dotR * 2f);
+                g.DrawEllipse(ring, p.X - dotR, p.Y - dotR, dotR * 2f, dotR * 2f);
+            }
+        }
+
+        private void PaintDailyStackedBars(Graphics g, IReadOnlyList<DailyBucketSummary> days, double scaleMax, float stepX, int dpi)
+        {
+            float barPad = Math.Max(2f, stepX * 0.16f);
+            float barW = Math.Clamp(stepX - barPad * 2f, DarkPalette.Sf(5f, dpi), DarkPalette.Sf(28f, dpi));
+            float drawH = _plotRect.Height - DarkPalette.Sf(4f, dpi);
+            float rad = DarkPalette.Sf(2f, dpi);
+
+            for (int i = 0; i < days.Count; i++)
+            {
+                var item = days[i];
+                float x = _plotRect.X + i * stepX + (stepX - barW) * 0.5f;
+                if (i == _hoveredSlot)
+                {
+                    using var hovCol = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.Accent, DarkPalette.Current.IsLight ? 22 : 26));
+                    g.FillRectangle(hovCol, _plotRect.X + i * stepX, _plotRect.Top, stepX, _plotRect.Height);
+                }
+
+                if (item.TotalTokens <= 0)
+                {
+                    using var zeroB = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.TextMuted, DarkPalette.Current.IsLight ? 55 : 42));
+                    DarkPalette.FillRoundedRect(g, zeroB, new RectangleF(x, _plotRect.Bottom - DarkPalette.Sf(2.5f, dpi), barW, DarkPalette.Sf(2.5f, dpi)), 1f);
+                    continue;
+                }
+
+                PaintSingleStackedColumn(g, x, barW, drawH, rad, scaleMax, item.AntigravityTokens, item.CodexTokens, item.DshTokens, dpi);
+            }
         }
 
         private void PaintHourlyAreaLine(Graphics g, IReadOnlyList<HourlyBucketSummary> hours, double scaleMax, float stepX, int dpi)
@@ -426,7 +653,7 @@ public sealed class OverviewChartsRow : Panel
 
             // 峰值点轻巧数值标注（不悬停也能一眼看清最高小时量级）
             int peakH = _snapshot?.Analytics?.PeakHour ?? -1;
-            if (peakH >= 0 && peakH < 24 && hours[peakH].TotalTokens > 0 && _hoveredHour != peakH)
+            if (peakH >= 0 && peakH < 24 && hours[peakH].TotalTokens > 0 && _hoveredSlot != peakH)
             {
                 PointF pk = pts[peakH];
                 float pkDot = DarkPalette.Sf(3.2f, dpi);
@@ -446,14 +673,14 @@ public sealed class OverviewChartsRow : Panel
                 };
                 float lw = g.MeasureString(pkLabel, pkFont, 200, StringFormat.GenericTypographic).Width + DarkPalette.Sf(10f, dpi);
                 float lx = Math.Clamp(pk.X - lw * 0.5f, _plotRect.Left, Math.Max(_plotRect.Left, _plotRect.Right - lw));
-                float ly = Math.Max(_plotRect.Top - DarkPalette.Sf(2f, dpi), pk.Y - DarkPalette.Sf(17f, dpi));
+                float ly = Math.Max(_plotRect.Top - DarkPalette.Sf(4f, dpi), pk.Y - DarkPalette.Sf(19f, dpi));
                 g.DrawString(pkLabel, pkFont, pkBrush, new RectangleF(lx, ly, lw, DarkPalette.Sf(14f, dpi)), sfC);
             }
 
             // 悬停垂直准星与发光圆点
-            if (_hoveredHour >= 0 && _hoveredHour < 24)
+            if (_hoveredSlot >= 0 && _hoveredSlot < 24)
             {
-                PointF p = pts[_hoveredHour];
+                PointF p = pts[_hoveredSlot];
                 using var guide = new Pen(DarkPalette.WithAlpha(lineColor, 120), 1f) { DashPattern = [3f, 3f] };
                 g.DrawLine(guide, p.X, _plotRect.Top, p.X, _plotRect.Bottom);
 
@@ -474,12 +701,13 @@ public sealed class OverviewChartsRow : Panel
             float barPad = Math.Max(2f, stepX * 0.16f);
             float barW = Math.Max(DarkPalette.Sf(5f, dpi), stepX - barPad * 2f);
             float drawH = _plotRect.Height - DarkPalette.Sf(4f, dpi);
+            float rad = DarkPalette.Sf(2f, dpi);
 
             for (int h = 0; h < 24; h++)
             {
                 var item = hours[h];
                 float x = _plotRect.X + h * stepX + (stepX - barW) * 0.5f;
-                bool isHov = h == _hoveredHour;
+                bool isHov = h == _hoveredSlot;
 
                 if (isHov)
                 {
@@ -489,42 +717,76 @@ public sealed class OverviewChartsRow : Panel
 
                 if (item.TotalTokens <= 0)
                 {
+                    // 空时段保留极淡底座短条，消除左右死黑真空感
+                    using var zeroB = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.TextMuted, DarkPalette.Current.IsLight ? 52 : 40));
+                    DarkPalette.FillRoundedRect(g, zeroB, new RectangleF(x, _plotRect.Bottom - DarkPalette.Sf(2.5f, dpi), barW, DarkPalette.Sf(2.5f, dpi)), 1f);
                     continue;
                 }
 
-                float hDsh = (float)(item.DshTokens / scaleMax) * drawH;
-                float hCdx = (float)(item.CodexTokens / scaleMax) * drawH;
-                float hAgy = (float)(item.AntigravityTokens / scaleMax) * drawH;
-
-                float curBottom = _plotRect.Bottom;
-                float rad = DarkPalette.Sf(2f, dpi);
-
-                if (hDsh > 0.6f)
-                {
-                    var r = new RectangleF(x, curBottom - hDsh, barW, hDsh);
-                    using var b = new SolidBrush(DarkPalette.ToolDsh);
-                    DarkPalette.FillRoundedRect(g, b, r, rad);
-                    curBottom -= hDsh;
-                }
-
-                if (hCdx > 0.6f)
-                {
-                    var r = new RectangleF(x, curBottom - hCdx, barW, hCdx);
-                    using var b = new SolidBrush(DarkPalette.ToolCodex);
-                    DarkPalette.FillRoundedRect(g, b, r, rad);
-                    curBottom -= hCdx;
-                }
-
-                if (hAgy > 0.6f)
-                {
-                    var r = new RectangleF(x, curBottom - hAgy, barW, hAgy);
-                    using var b = new SolidBrush(DarkPalette.ToolAntigravity);
-                    DarkPalette.FillRoundedRect(g, b, r, rad);
-                }
+                PaintSingleStackedColumn(g, x, barW, drawH, rad, scaleMax, item.AntigravityTokens, item.CodexTokens, item.DshTokens, dpi);
             }
         }
 
-        private void PaintChartFooter(Graphics g, RectangleF card, float padX, float footerY, float footerH, int dpi)
+        private void PaintSingleStackedColumn(
+            Graphics g,
+            float x,
+            float barW,
+            float drawH,
+            float rad,
+            double scaleMax,
+            long agyTokens,
+            long cdxTokens,
+            long dshTokens,
+            int dpi)
+        {
+            float minVis = DarkPalette.Sf(2.8f, dpi);
+            float hAgy = agyTokens > 0 ? Math.Max(minVis, (float)(agyTokens / scaleMax) * drawH) : 0f;
+            float hCdx = cdxTokens > 0 ? Math.Max(minVis, (float)(cdxTokens / scaleMax) * drawH) : 0f;
+            float hDsh = dshTokens > 0 ? Math.Max(minVis, (float)(dshTokens / scaleMax) * drawH) : 0f;
+
+            float sumH = hAgy + hCdx + hDsh;
+            if (sumH > drawH && sumH > 0f)
+            {
+                float sc = drawH / sumH;
+                hAgy *= sc;
+                hCdx *= sc;
+                hDsh *= sc;
+            }
+
+            float curBottom = _plotRect.Bottom;
+            if (hAgy > 0.6f)
+            {
+                var r = new RectangleF(x, curBottom - hAgy, barW, hAgy);
+                using var b = new SolidBrush(DarkPalette.ToolAntigravity);
+                DarkPalette.FillRoundedRect(g, b, r, rad);
+                curBottom -= hAgy;
+            }
+
+            if (hCdx > 0.6f)
+            {
+                var r = new RectangleF(x, curBottom - hCdx, barW, hCdx);
+                using var b = new SolidBrush(DarkPalette.ToolCodex);
+                DarkPalette.FillRoundedRect(g, b, r, rad);
+                curBottom -= hCdx;
+            }
+
+            if (hDsh > 0.6f)
+            {
+                var r = new RectangleF(x, curBottom - hDsh, barW, hDsh);
+                using var b = new SolidBrush(DarkPalette.ToolDsh);
+                DarkPalette.FillRoundedRect(g, b, r, rad);
+            }
+        }
+
+        private void PaintChartFooter(
+            Graphics g,
+            RectangleF card,
+            float padX,
+            float footerY,
+            float footerH,
+            bool multiDay,
+            IReadOnlyList<DailyBucketSummary> dailySlice,
+            int dpi)
         {
             using var font = DarkPalette.CreateUiPixelFont(10.3f, dpi, FontStyle.Regular);
             using var boldFont = DarkPalette.CreateUiPixelFont(10.3f, dpi, FontStyle.Bold);
@@ -539,36 +801,57 @@ public sealed class OverviewChartsRow : Panel
             if (_chartMode == TrendChartMode.HourlyLine)
             {
                 Color lineCol = DarkPalette.Accent;
-                curX = DrawLegendItem(g, curX, footerY, footerH, dotD, lineCol, "总消耗趋势", font, secBrush, sfL, dpi, circle: true);
+                curX = DrawLegendItem(g, curX, footerY, footerH, dotD, lineCol, multiDay ? "逐日总消耗" : "分时总消耗", font, secBrush, sfL, dpi, circle: true);
 
+                // 用柔和纯文本摘要替代原“无对应曲线的绿点伪图例”
                 string rateStr = _snapshot is { TotalInputTokens: > 0 }
-                    ? $"缓存占比 {TokenAggregatorService.FormatPercent(_snapshot.CacheHitRate)}"
-                    : "缓存占比 --";
-                curX = DrawLegendItem(g, curX, footerY, footerH, dotD, DarkPalette.ToolCodex, rateStr, font, secBrush, sfL, dpi, circle: true);
+                    ? $"平均缓存命中 {TokenAggregatorService.FormatPercent(_snapshot.CacheHitRate)}"
+                    : "缓存命中 --";
+                float rw = g.MeasureString(rateStr, font, 160, StringFormat.GenericTypographic).Width;
+                g.DrawString(rateStr, font, mutBrush, new RectangleF(curX, footerY, rw + 4f, footerH), sfL);
+                curX += rw + DarkPalette.Sf(12f, dpi);
             }
             else
             {
-                curX = DrawLegendItem(g, curX, footerY, footerH, dotD, DarkPalette.ToolDsh, "dsh", font, secBrush, sfL, dpi, circle: false);
-                curX = DrawLegendItem(g, curX, footerY, footerH, dotD, DarkPalette.ToolCodex, "Codex", font, secBrush, sfL, dpi, circle: false);
+                // 与顶栏筛选顺序统一：AGY -> Codex -> dsh
                 curX = DrawLegendItem(g, curX, footerY, footerH, dotD, DarkPalette.ToolAntigravity, "AGY", font, secBrush, sfL, dpi, circle: false);
+                curX = DrawLegendItem(g, curX, footerY, footerH, dotD, DarkPalette.ToolCodex, "Codex", font, secBrush, sfL, dpi, circle: false);
+                curX = DrawLegendItem(g, curX, footerY, footerH, dotD, DarkPalette.ToolDsh, "dsh", font, secBrush, sfL, dpi, circle: false);
             }
 
             long unknownTokens = _snapshot?.Analytics?.UnknownHourTokens ?? 0;
-            if (unknownTokens > 0 && (card.Right - padX - curX) > DarkPalette.S(250f, dpi))
+            if (!multiDay && unknownTokens > 0 && (card.Right - padX - curX) > DarkPalette.S(250f, dpi))
             {
                 string note = $"含日汇总 {TokenAggregatorService.FormatTokens(unknownTokens, _unitMode)}";
                 g.DrawString(note, font, mutBrush, new RectangleF(curX + DarkPalette.Sf(4f, dpi), footerY, DarkPalette.Sf(140f, dpi), footerH), sfL);
             }
 
-            // 右侧峰值时段
-            int peak = _snapshot?.Analytics?.PeakHour ?? -1;
-            string peakValue = peak >= 0 ? $"{peak:D2}:00 - {(peak + 1) % 24:D2}:00" : "--";
-            float valW = g.MeasureString(peakValue, boldFont, 160, StringFormat.GenericTypographic).Width;
+            // 右侧峰值时段 / 峰值日
+            string peakPrefix;
+            string peakValue;
+            if (multiDay && dailySlice.Count > 0)
+            {
+                DailyBucketSummary best = dailySlice[0];
+                for (int i = 1; i < dailySlice.Count; i++)
+                {
+                    if (dailySlice[i].TotalTokens > best.TotalTokens) best = dailySlice[i];
+                }
+
+                peakPrefix = "区间峰值日: ";
+                peakValue = $"{best.DateKey[5..]} ({TokenAggregatorService.FormatTokens(best.TotalTokens, _unitMode)})";
+            }
+            else
+            {
+                int peak = _snapshot?.Analytics?.PeakHour ?? -1;
+                peakPrefix = "峰值时段: ";
+                peakValue = peak >= 0 ? $"{peak:D2}:00 - {(peak + 1) % 24:D2}:00" : "--";
+            }
+
+            float valW = g.MeasureString(peakValue, boldFont, 200, StringFormat.GenericTypographic).Width;
             using var accentBrush = new SolidBrush(DarkPalette.PillActiveText);
             g.DrawString(peakValue, boldFont, accentBrush, new RectangleF(card.Right - padX - valW - 4f, footerY, valW + 4f, footerH), sfR);
 
-            string peakPrefix = "峰值时段: ";
-            float prefW = g.MeasureString(peakPrefix, font, 100, StringFormat.GenericTypographic).Width;
+            float prefW = g.MeasureString(peakPrefix, font, 120, StringFormat.GenericTypographic).Width;
             g.DrawString(peakPrefix, font, mutBrush, new RectangleF(card.Right - padX - valW - prefW - DarkPalette.Sf(6f, dpi), footerY, prefW + 4f, footerH), sfR);
         }
 
@@ -603,6 +886,24 @@ public sealed class OverviewChartsRow : Panel
             return tx + tw + DarkPalette.Sf(14f, dpi);
         }
 
+        private string BuildDayTipText(DailyBucketSummary dData)
+        {
+            string title = dData.DateKey + (_chartMode == TrendChartMode.StackedBySource ? " · 来源分布" : "");
+            if (_chartMode == TrendChartMode.HourlyLine)
+            {
+                return $"{title}\n"
+                    + $"总计：{TokenAggregatorService.FormatTokens(dData.TotalTokens, _unitMode)}（{dData.Calls:N0} 次）\n"
+                    + $"缓存：{TokenAggregatorService.FormatTokens(dData.CacheReadTokens, _unitMode)}（{TokenAggregatorService.FormatPercent(dData.CacheHitRate)}）\n"
+                    + $"估算：{ModelPricingService.FormatUsd(dData.EstimatedCostUsd)} · 已省 {ModelPricingService.FormatUsd(dData.CacheSavedUsd)}";
+            }
+
+            return $"{title}\n"
+                + $"总计：{TokenAggregatorService.FormatTokens(dData.TotalTokens, _unitMode)}（{dData.Calls:N0} 次）\n"
+                + $"AGY：{TokenAggregatorService.FormatTokens(dData.AntigravityTokens, _unitMode)}\n"
+                + $"Codex：{TokenAggregatorService.FormatTokens(dData.CodexTokens, _unitMode)}\n"
+                + $"dsh：{TokenAggregatorService.FormatTokens(dData.DshTokens, _unitMode)}";
+        }
+
         private string BuildHourTipText(HourlyBucketSummary hData)
         {
             string title = $"{hData.Hour:D2}:00 - {hData.Hour:D2}:59" + (_chartMode == TrendChartMode.StackedBySource ? " · 来源分布" : "");
@@ -629,15 +930,21 @@ public sealed class OverviewChartsRow : Panel
     {
         private const int PromptCacheTtlSeconds = 300; // 5 分钟常见 Prompt Cache 有效期
 
+        private readonly ThemedToolTip _toolTip;
         private readonly System.Windows.Forms.Timer _ttlTimer;
         private TokenSnapshot? _snapshot;
         private TokenUnitMode _unitMode = TokenUnitMode.Chinese;
         private double _dailyBudgetUsd = 30.0;
         private bool _hovered;
+        private bool _budgetHovered;
+        private RectangleF _budgetHitRect = RectangleF.Empty;
         private int _lastRenderedTtlSec = int.MinValue;
 
-        public SourceQuotaCard()
+        public event Action? BudgetEditRequested;
+
+        public SourceQuotaCard(ThemedToolTip sharedToolTip)
         {
+            _toolTip = sharedToolTip;
             DoubleBuffered = true;
             SetStyle(
                 ControlStyles.AllPaintingInWmPaint
@@ -651,6 +958,12 @@ public sealed class OverviewChartsRow : Panel
             _ttlTimer.Tick += (_, _) =>
             {
                 if (!Visible || !IsHandleCreated)
+                {
+                    return;
+                }
+
+                Form? host = FindForm();
+                if (host is null || host.WindowState == FormWindowState.Minimized)
                 {
                     return;
                 }
@@ -684,7 +997,41 @@ public sealed class OverviewChartsRow : Panel
         }
 
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hovered = false; Invalidate(); }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool overBudget = !_budgetHitRect.IsEmpty && _budgetHitRect.Contains(e.Location);
+            if (overBudget != _budgetHovered)
+            {
+                _budgetHovered = overBudget;
+                Cursor = overBudget ? Cursors.Hand : Cursors.Default;
+                _toolTip.SetToolTip(this, overBudget ? $"当前每日预算上限：{ModelPricingService.FormatUsd(_dailyBudgetUsd)}\n点击修改每日预算上限" : string.Empty);
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            _hovered = false;
+            if (_budgetHovered)
+            {
+                _budgetHovered = false;
+                Cursor = Cursors.Default;
+                _toolTip.SetToolTip(this, string.Empty);
+            }
+            Invalidate();
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            if (e.Button == MouseButtons.Left && !_budgetHitRect.IsEmpty && _budgetHitRect.Contains(e.Location))
+            {
+                BudgetEditRequested?.Invoke();
+            }
+        }
 
         protected override void Dispose(bool disposing)
         {
@@ -747,18 +1094,16 @@ public sealed class OverviewChartsRow : Panel
 
             if (total > 0)
             {
+                var nonZero = slices.Where(s => s.Val > 0).ToArray();
+                float gapDeg = nonZero.Length > 1 ? 2.2f : 0f;
                 float startAngle = -90f;
-                foreach (var slice in slices)
+                foreach (var slice in nonZero)
                 {
-                    if (slice.Val <= 0)
-                    {
-                        continue;
-                    }
-
-                    float sweep = (float)(slice.Val * 360.0 / total);
+                    float rawSweep = (float)(slice.Val * 360.0 / total);
+                    float drawSweep = Math.Max(1.4f, rawSweep - gapDeg);
                     using var slicePen = new Pen(slice.Color, stroke);
-                    g.DrawArc(slicePen, ringRect, startAngle, Math.Max(1.2f, sweep));
-                    startAngle += sweep;
+                    g.DrawArc(slicePen, ringRect, startAngle + gapDeg * 0.5f, drawSweep);
+                    startAngle += rawSweep;
                 }
             }
 
@@ -849,12 +1194,19 @@ public sealed class OverviewChartsRow : Panel
             bool overBudget = rawBudgetPct > 1.0;
             float budgetRatio = (float)Math.Clamp(rawBudgetPct, 0.0, 1.0);
             string budgetLabel = _snapshot?.Range == TimeRangePreset.Today
-                ? $"日预算进度 ({ModelPricingService.FormatUsd(rangeBudget)} 上限)"
-                : $"周期预算 ({ModelPricingService.FormatUsd(rangeBudget)})";
+                ? $"日预算 ({ModelPricingService.FormatUsd(rangeBudget)} · 点击修改)"
+                : $"周期预算 ({ModelPricingService.FormatUsd(rangeBudget)} · 点击修改)";
             string budgetRight = $"{ModelPricingService.FormatUsd(estCost)} / {ModelPricingService.FormatUsd(rangeBudget)} ({Math.Round(rawBudgetPct * 100)}%)";
-            Color bStart = overBudget ? DarkPalette.DangerRed : DarkPalette.ToolDsh;
-            Color bEnd = overBudget ? Color.FromArgb(0xFB, 0x71, 0x85) : Color.FromArgb(0xFB, 0x92, 0x3C);
-            PaintProgressItem(g, padX, curY, barAreaW, budgetLabel, budgetRight, budgetRatio, bStart, bEnd, dpi);
+            Color bStart = overBudget ? DarkPalette.DangerRed : DarkPalette.AccentThink;
+            Color bEnd = overBudget ? Color.FromArgb(0xFB, 0x71, 0x85) : DarkPalette.Accent;
+            _budgetHitRect = new RectangleF(padX - DarkPalette.Sf(4f, dpi), curY - DarkPalette.Sf(3f, dpi), barAreaW + DarkPalette.Sf(8f, dpi), DarkPalette.Sf(32f, dpi));
+            if (_budgetHovered)
+            {
+                using var hb = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.Accent, DarkPalette.Current.IsLight ? 16 : 24));
+                DarkPalette.FillRoundedRect(g, hb, _budgetHitRect, DarkPalette.Sf(6f, dpi));
+            }
+            PaintProgressItem(g, padX, curY, barAreaW, budgetLabel, budgetRight, budgetRatio, bStart, bEnd, dpi,
+                rightColorOverride: overBudget ? DarkPalette.DangerRed : (DarkPalette.Current.IsLight ? DarkPalette.AccentThink : DarkPalette.PillActiveText));
         }
 
         private static int ComputeCacheTtlRemainingSeconds(DateTimeOffset? lastActivityAt)

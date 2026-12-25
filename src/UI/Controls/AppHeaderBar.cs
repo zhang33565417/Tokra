@@ -37,6 +37,7 @@ public sealed class AppHeaderBar : Panel
 
     private string _statusBadgeText = "同步本地日志...";
     private bool _suppressEvents;
+    private Rectangle _pulseInvalidateRect = Rectangle.Empty;
     private int _dividerX = -1;
     private int _dividerTop;
     private int _dividerBottom;
@@ -222,16 +223,23 @@ public sealed class AppHeaderBar : Panel
             _refreshButton
         ]);
 
-        // 柔和呼吸绿点计时器（轻量 120ms，仅重绘绿点周边小区域，CPU 接近 0）
+        // 柔和呼吸绿点计时器（仅在主窗口未最小化且呼吸点可见时精确重绘绿点局部区域）
         _pulseTimer = new System.Windows.Forms.Timer { Interval = 120 };
         _pulseTimer.Tick += (_, _) =>
         {
-            _pulsePhase = (_pulsePhase + 0.24f) % (float)(Math.PI * 2.0);
-            if (Visible && IsHandleCreated)
+            if (!Visible || !IsHandleCreated || _pulseInvalidateRect.IsEmpty)
             {
-                int dpi = DeviceDpi;
-                Invalidate(new Rectangle(DarkPalette.S(160, dpi), 0, DarkPalette.S(260, dpi), DarkPalette.S(46, dpi)));
+                return;
             }
+
+            Form? host = FindForm();
+            if (host is null || host.WindowState == FormWindowState.Minimized)
+            {
+                return;
+            }
+
+            _pulsePhase = (_pulsePhase + 0.24f) % (float)(Math.PI * 2.0);
+            Invalidate(_pulseInvalidateRect);
         };
         _pulseTimer.Start();
     }
@@ -493,10 +501,16 @@ public sealed class AppHeaderBar : Panel
             int alpha = 135 + (int)(pulse * 120);
             float dx = localRect.X + DarkPalette.Sf(8f, dpi);
             float dy = localRect.Y + (pillH - dotD) * 0.5f;
+            float haloPad = DarkPalette.Sf(2f, dpi);
+            float hD = dotD + haloPad * 2f;
+            _pulseInvalidateRect = Rectangle.Ceiling(new RectangleF(
+                dx - haloPad - 2f,
+                dy - haloPad - 2f,
+                hD + 4f,
+                hD + 4f));
             using (var halo = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.LiveGreen, (int)(35 + pulse * 45))))
             {
-                float hD = dotD + DarkPalette.Sf(4f, dpi);
-                g.FillEllipse(halo, dx - DarkPalette.Sf(2f, dpi), dy - DarkPalette.Sf(2f, dpi), hD, hD);
+                g.FillEllipse(halo, dx - haloPad, dy - haloPad, hD, hD);
             }
             using (var dot = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.LiveGreen, alpha)))
             {
@@ -506,6 +520,10 @@ public sealed class AppHeaderBar : Panel
             using var localBrush = new SolidBrush(DarkPalette.LiveGreen);
             g.DrawString(localText, pillFont, localBrush, new RectangleF(dx + dotD + DarkPalette.Sf(5.5f, dpi), localRect.Y, localTextW + 4f, pillH), sfL);
             curX = localRect.Right + DarkPalette.Sf(8f, dpi);
+        }
+        else
+        {
+            _pulseInvalidateRect = Rectangle.Empty;
         }
 
         // 5. 实时速率/本地状态琥珀徽章（空间足够时显示）
@@ -528,6 +546,16 @@ public sealed class AppHeaderBar : Panel
                 g.DrawString(badgeStr, statusFont, fg, stRect, sfC);
             }
         }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (ScrollPerformanceHelper.TryPassthroughFormResizeHitTest(this, ref m))
+        {
+            return;
+        }
+
+        base.WndProc(ref m);
     }
 
     protected override void OnMouseDown(MouseEventArgs e)

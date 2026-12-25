@@ -7,16 +7,17 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using Tokra.Models;
 
 namespace Tokra.Services;
 
 /// <summary>
 /// Compact pre-aggregated per-file hourly buckets persisted to disk so warm startups
-/// skip re-parsing gigabytes of unchanged Antigravity SQLite DBs and Codex JSONL logs
-/// while retaining real hourly distribution and last-activity timestamps.
+/// skip re-parsing gigabytes of unchanged Antigravity SQLite DBs, Codex JSONL logs,
+/// and Magpie usage logs while retaining real hourly distribution and last-activity timestamps.
 /// </summary>
-public sealed class CollectorIndexCache
+public sealed class CollectorIndexCache : IDisposable
 {
     public const int CurrentVersion = 3;
     public const byte UnknownHour = 255;
@@ -30,18 +31,29 @@ public sealed class CollectorIndexCache
     private static readonly ConcurrentDictionary<string, string> StringPool = new(StringComparer.Ordinal);
 
     private readonly string _cachePath;
+    private readonly int _persistDebounceMs;
+    private readonly bool _usingDefaultPath;
     private readonly object _saveLock = new();
+    private IndexData? _memoryData;
+    private System.Threading.Timer? _flushTimer;
+    private long _lastPersistTick = long.MinValue / 2;
+    private bool _dirty;
+    private bool _legacyCleaned;
+    private bool _disposed;
 
-    public CollectorIndexCache(string? cachePath = null)
+    public CollectorIndexCache(string? cachePath = null, int persistDebounceMs = 0)
     {
+        _persistDebounceMs = Math.Max(0, persistDebounceMs);
         if (!string.IsNullOrWhiteSpace(cachePath))
         {
             _cachePath = cachePath;
+            _usingDefaultPath = false;
         }
         else
         {
             var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             _cachePath = Path.Combine(localAppData, "Tokra", "collector-index-v3.json");
+            _usingDefaultPath = true;
         }
     }
 
@@ -207,54 +219,72 @@ public sealed class CollectorIndexCache
     {
         lock (_saveLock)
         {
-            try
+            if (_memoryData is not null)
             {
-                if (!File.Exists(_cachePath))
-                {
-                    return new IndexData();
-                }
-
-                using var fs = new FileStream(
-                    _cachePath,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.ReadWrite | FileShare.Delete);
-                var data = JsonSerializer.Deserialize<IndexData>(fs, SerializerOptions);
-                if (data is null || data.Version != CurrentVersion)
-                {
-                    return new IndexData();
-                }
-
-                data.AntigravityFiles ??= new Dictionary<string, CachedAntigravityFile>(StringComparer.OrdinalIgnoreCase);
-                data.CodexFiles ??= new Dictionary<string, CachedCodexFile>(StringComparer.OrdinalIgnoreCase);
-                return data;
+                return _memoryData;
             }
-            catch
-            {
-                return new IndexData();
-            }
+
+            CleanupLegacyCacheFilesNoLock();
+            _memoryData = LoadNoLock();
+            return _memoryData;
         }
     }
 
-    public void UpdateAntigravity(Dictionary<string, CachedAntigravityFile> files)
+    public void UpdateAntigravity(Dictionary<string, CachedAntigravityFile> files, bool deferPersist = false)
     {
         lock (_saveLock)
         {
-            var data = LoadNoLock();
+            var data = EnsureMemoryDataNoLock();
             data.Version = CurrentVersion;
             data.AntigravityFiles = files;
-            SaveNoLock(data);
+            _dirty = true;
+            if (!deferPersist)
+            {
+                PersistOrScheduleNoLock(forceImmediate: false);
+            }
         }
     }
 
-    public void UpdateCodex(Dictionary<string, CachedCodexFile> files)
+    public void UpdateCodex(Dictionary<string, CachedCodexFile> files, bool deferPersist = false)
     {
         lock (_saveLock)
         {
-            var data = LoadNoLock();
+            var data = EnsureMemoryDataNoLock();
             data.Version = CurrentVersion;
             data.CodexFiles = files;
-            SaveNoLock(data);
+            _dirty = true;
+            if (!deferPersist)
+            {
+                PersistOrScheduleNoLock(forceImmediate: false);
+            }
+        }
+    }
+
+    public void UpdateMagpie(CachedMagpieState? state, bool deferPersist = false)
+    {
+        lock (_saveLock)
+        {
+            var data = EnsureMemoryDataNoLock();
+            data.Version = CurrentVersion;
+            data.MagpieState = state;
+            _dirty = true;
+            if (!deferPersist)
+            {
+                PersistOrScheduleNoLock(forceImmediate: false);
+            }
+        }
+    }
+
+    public void Flush(bool forceImmediate = true)
+    {
+        lock (_saveLock)
+        {
+            if (!_dirty || _memoryData is null)
+            {
+                return;
+            }
+
+            PersistOrScheduleNoLock(forceImmediate);
         }
     }
 
@@ -263,7 +293,109 @@ public sealed class CollectorIndexCache
         lock (_saveLock)
         {
             data.Version = CurrentVersion;
+            _memoryData = data;
+            _dirty = false;
             SaveNoLock(data);
+        }
+    }
+
+    private IndexData EnsureMemoryDataNoLock()
+    {
+        if (_memoryData is null)
+        {
+            CleanupLegacyCacheFilesNoLock();
+            _memoryData = LoadNoLock();
+        }
+
+        return _memoryData;
+    }
+
+    private void PersistOrScheduleNoLock(bool forceImmediate)
+    {
+        if (_disposed || _memoryData is null || !_dirty)
+        {
+            return;
+        }
+
+        bool fileMissing = !File.Exists(_cachePath);
+        long elapsed = Environment.TickCount64 - _lastPersistTick;
+        if (forceImmediate || _persistDebounceMs <= 0 || fileMissing || elapsed >= _persistDebounceMs)
+        {
+            _flushTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            _dirty = false;
+            SaveNoLock(_memoryData);
+            return;
+        }
+
+        int waitMs = Math.Clamp((int)(_persistDebounceMs - elapsed), 1000, _persistDebounceMs);
+        if (_flushTimer is null)
+        {
+            _flushTimer = new System.Threading.Timer(_ => Flush(forceImmediate: true), null, waitMs, Timeout.Infinite);
+        }
+        else
+        {
+            _flushTimer.Change(waitMs, Timeout.Infinite);
+        }
+    }
+
+    private void CleanupLegacyCacheFilesNoLock()
+    {
+        if (_legacyCleaned || !_usingDefaultPath)
+        {
+            return;
+        }
+
+        _legacyCleaned = true;
+        try
+        {
+            string? dir = Path.GetDirectoryName(_cachePath);
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+            {
+                return;
+            }
+
+            string[] legacyNames = ["collector-index-v1.json", "collector-index-v2.json"];
+            foreach (string name in legacyNames)
+            {
+                string p = Path.Combine(dir, name);
+                if (File.Exists(p))
+                {
+                    try
+                    {
+                        File.Delete(p);
+                    }
+                    catch
+                    {
+                        // 忽略占用或权限异常
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // 清理旧索引不影响主流程
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_saveLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_dirty && _memoryData is not null)
+            {
+                _dirty = false;
+                SaveNoLock(_memoryData);
+            }
+
+            _disposed = true;
+            _flushTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            _flushTimer?.Dispose();
+            _flushTimer = null;
         }
     }
 
@@ -316,6 +448,7 @@ public sealed class CollectorIndexCache
                 }
 
                 File.Move(tempPath, _cachePath, overwrite: true);
+                _lastPersistTick = Environment.TickCount64;
             }
             catch
             {
@@ -345,7 +478,16 @@ public sealed class CollectorIndexCache
             new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, CachedCodexFile> CodexFiles { get; set; } =
             new(StringComparer.OrdinalIgnoreCase);
+        public CachedMagpieState? MagpieState { get; set; }
     }
+
+    public sealed record CachedMagpieState(
+        string FilePath,
+        long Offset,
+        long LastWriteTicksUtc,
+        long TotalCalls,
+        CompactBucket[] Buckets,
+        string[] DshDates);
 
     public sealed record CachedSessionMeta(
         string SessionId,

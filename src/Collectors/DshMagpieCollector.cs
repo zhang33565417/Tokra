@@ -28,6 +28,7 @@ public sealed class DshMagpieCollector
 
     private readonly string _dshLedgerPath;
     private readonly string _magpieUsagePath;
+    private readonly CollectorIndexCache? _indexCache;
     private readonly object _sync = new();
 
     // Incremental state for Magpie usage.jsonl
@@ -36,6 +37,7 @@ public sealed class DshMagpieCollector
     private long _magpieTotalCalls;
     private readonly Dictionary<MagpieBucketKey, MagpieBucketAcc> _magpieBuckets = new();
     private readonly HashSet<string> _magpieDshDates = new(StringComparer.Ordinal);
+    private bool _magpieStateDirty;
 
     // File-stamp cache for DSH ledger.json
     private long _ledgerLength = -1;
@@ -44,10 +46,62 @@ public sealed class DshMagpieCollector
 
     public bool LastRunHadHeavyParse { get; private set; }
 
-    public DshMagpieCollector(string dshLedgerPath, string magpieUsagePath)
+    public DshMagpieCollector(string dshLedgerPath, string magpieUsagePath, CollectorIndexCache? indexCache = null)
     {
         _dshLedgerPath = dshLedgerPath ?? string.Empty;
         _magpieUsagePath = magpieUsagePath ?? string.Empty;
+        _indexCache = indexCache;
+
+        if (_indexCache is not null && !string.IsNullOrWhiteSpace(_magpieUsagePath))
+        {
+            var data = _indexCache.Load();
+            if (data.MagpieState is { } cached &&
+                string.Equals(cached.FilePath, _magpieUsagePath, StringComparison.OrdinalIgnoreCase) &&
+                cached.Offset >= 0)
+            {
+                _magpieOffset = cached.Offset;
+                _magpieLastWriteTicksUtc = cached.LastWriteTicksUtc;
+                _magpieTotalCalls = Math.Max(0, cached.TotalCalls);
+                if (cached.Buckets is not null)
+                {
+                    for (int i = 0; i < cached.Buckets.Length; i++)
+                    {
+                        var b = cached.Buckets[i];
+                        string model = CollectorIndexCache.InternString(
+                            ModelPricingService.NormalizeModelName(ToolSource.Dsh, b.Model));
+                        string provider = CollectorIndexCache.InternString(b.Provider ?? "magpie");
+                        var key = new MagpieBucketKey(b.DateYmd, b.Hour, model, provider);
+                        if (!_magpieBuckets.TryGetValue(key, out var acc))
+                        {
+                            acc = new MagpieBucketAcc();
+                            _magpieBuckets[key] = acc;
+                        }
+
+                        acc.Calls += Math.Max(1, b.Calls);
+                        acc.UncachedInput += Math.Max(0, b.UncachedIn);
+                        acc.CacheRead += Math.Max(0, b.CacheRead);
+                        acc.CacheWrite += Math.Max(0, b.CacheWrite);
+                        acc.Output += Math.Max(0, b.Out);
+                        acc.Reasoning += Math.Max(0, b.Reasoning);
+                        if (b.LastEventUnixMs > acc.LastEventUnixMs)
+                        {
+                            acc.LastEventUnixMs = b.LastEventUnixMs;
+                        }
+                    }
+                }
+
+                if (cached.DshDates is not null)
+                {
+                    for (int i = 0; i < cached.DshDates.Length; i++)
+                    {
+                        if (!string.IsNullOrWhiteSpace(cached.DshDates[i]))
+                        {
+                            _magpieDshDates.Add(CollectorIndexCache.InternString(cached.DshDates[i]));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     public CollectorResult Collect(CancellationToken cancellationToken = default)
@@ -89,9 +143,52 @@ public sealed class DshMagpieCollector
             {
                 magpieParsed = RefreshMagpieIncremental(warnings, cancellationToken);
             }
-            else
+            else if (_magpieOffset > 0 || _magpieBuckets.Count > 0)
             {
                 ResetMagpieCache();
+                _magpieStateDirty = true;
+            }
+
+            if (_indexCache is not null && _magpieStateDirty)
+            {
+                _magpieStateDirty = false;
+                if (hasMagpie && _magpieOffset > 0)
+                {
+                    var persistBuckets = new CollectorIndexCache.CompactBucket[_magpieBuckets.Count];
+                    int bIdx = 0;
+                    foreach (var kv in _magpieBuckets)
+                    {
+                        var v = kv.Value;
+                        persistBuckets[bIdx++] = new CollectorIndexCache.CompactBucket(
+                            kv.Key.DateYmd,
+                            kv.Key.Hour,
+                            kv.Key.Model,
+                            kv.Key.Provider,
+                            v.Calls,
+                            v.UncachedInput,
+                            v.CacheRead,
+                            v.CacheWrite,
+                            v.Output,
+                            v.Reasoning,
+                            v.LastEventUnixMs);
+                    }
+
+                    var datesArr = new string[_magpieDshDates.Count];
+                    _magpieDshDates.CopyTo(datesArr);
+                    _indexCache.UpdateMagpie(
+                        new CollectorIndexCache.CachedMagpieState(
+                            _magpieUsagePath,
+                            _magpieOffset,
+                            _magpieLastWriteTicksUtc,
+                            _magpieTotalCalls,
+                            persistBuckets,
+                            datesArr),
+                        deferPersist: true);
+                }
+                else
+                {
+                    _indexCache.UpdateMagpie(null, deferPersist: true);
+                }
             }
 
             if (hasLedger)
@@ -231,7 +328,7 @@ public sealed class DshMagpieCollector
                 return false;
             }
 
-            bool readSubstantial = (currentLength - _magpieOffset) > 256 * 1024;
+            bool readSubstantial = (currentLength - _magpieOffset) >= 2L * 1024 * 1024;
 
             using var stream = new FileStream(
                 _magpieUsagePath,
@@ -269,7 +366,7 @@ public sealed class DshMagpieCollector
                             EnsureLineCapacity(ref lineBuffer, lineLen + nlRel);
                             Buffer.BlockCopy(readBuffer, chunkStart, lineBuffer, lineLen, nlRel);
                             lineLen += nlRel;
-                            TryProcessCompleteMagpieLine(lineBuffer, 0, lineLen, currentTicks, isFirstLineOfFile: consumedOffset == 0);
+                            TryProcessCompleteMagpieLine(lineBuffer, 0, lineLen, currentTicks, isFirstLineOfFile: consumedOffset == 0, isTrailingNoNewline: false);
                         }
 
                         consumedOffset = chunkBaseOffset + chunkStart + nlRel + 1;
@@ -303,16 +400,21 @@ public sealed class DshMagpieCollector
             }
 
             // Handle trailing line without newline (common in unit tests or final flushed entry).
+            // Only advance consumedOffset if the trailing line parses as a complete JSON object.
             if (!skipRestOfLine && lineLen > 0)
             {
-                if (TryProcessCompleteMagpieLine(lineBuffer, 0, lineLen, currentTicks, isFirstLineOfFile: consumedOffset == 0))
+                if (TryProcessCompleteMagpieLine(lineBuffer, 0, lineLen, currentTicks, isFirstLineOfFile: consumedOffset == 0, isTrailingNoNewline: true))
                 {
                     consumedOffset = chunkBaseOffset;
                 }
             }
 
-            _magpieOffset = consumedOffset;
-            _magpieLastWriteTicksUtc = currentTicks;
+            if (consumedOffset != _magpieOffset || currentTicks != _magpieLastWriteTicksUtc)
+            {
+                _magpieOffset = consumedOffset;
+                _magpieLastWriteTicksUtc = currentTicks;
+                _magpieStateDirty = true;
+            }
             return readSubstantial;
         }
         catch (OperationCanceledException)
@@ -359,7 +461,8 @@ public sealed class DshMagpieCollector
         int offset,
         int count,
         long fallbackTicksUtc,
-        bool isFirstLineOfFile)
+        bool isFirstLineOfFile,
+        bool isTrailingNoNewline)
     {
         if (isFirstLineOfFile && count >= 3 && buffer[offset] == 0xEF && buffer[offset + 1] == 0xBB && buffer[offset + 2] == 0xBF)
         {
@@ -384,9 +487,9 @@ public sealed class DshMagpieCollector
         }
 
         ReadOnlySpan<byte> span = buffer.AsSpan(offset, count);
-        if (!ContainsDshAsciiIgnoreCase(span))
+        if (!isTrailingNoNewline && !ContainsDshAsciiIgnoreCase(span))
         {
-            return span[^1] == (byte)'}';
+            return true;
         }
 
         JsonDocument doc;

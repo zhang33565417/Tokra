@@ -336,14 +336,15 @@ public sealed class WinSqliteStatement : IDisposable
             return 0;
         }
 
-        int len = WinSqliteReader.sqlite3_column_bytes(_stmt, columnIndex);
-        if (len <= 0)
+        // SQLite C API 规范要求先调用 sqlite3_column_blob 再调用 sqlite3_column_bytes
+        IntPtr ptr = WinSqliteReader.sqlite3_column_blob(_stmt, columnIndex);
+        if (ptr == IntPtr.Zero)
         {
             return 0;
         }
 
-        IntPtr ptr = WinSqliteReader.sqlite3_column_blob(_stmt, columnIndex);
-        if (ptr == IntPtr.Zero)
+        int len = WinSqliteReader.sqlite3_column_bytes(_stmt, columnIndex);
+        if (len <= 0)
         {
             return 0;
         }
@@ -366,14 +367,14 @@ public sealed class WinSqliteStatement : IDisposable
             return null;
         }
 
-        int len = WinSqliteReader.sqlite3_column_bytes(_stmt, columnIndex);
-        if (len <= 0)
+        IntPtr ptr = WinSqliteReader.sqlite3_column_blob(_stmt, columnIndex);
+        if (ptr == IntPtr.Zero)
         {
             return null;
         }
 
-        IntPtr ptr = WinSqliteReader.sqlite3_column_blob(_stmt, columnIndex);
-        if (ptr == IntPtr.Zero)
+        int len = WinSqliteReader.sqlite3_column_bytes(_stmt, columnIndex);
+        if (len <= 0)
         {
             return null;
         }

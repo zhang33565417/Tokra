@@ -115,6 +115,7 @@ public sealed class CodexCollector
 
         int cacheHits = 0;
         int parsedNow = 0;
+        long parsedBytes = 0;
         int prunedCount = 0;
         long totalCallsLoaded = 0;
         byte[]? readBuffer = null;
@@ -168,6 +169,7 @@ public sealed class CodexCollector
             if (TryParseJsonlFile(filePath, stamp, readBuffer, ref lineBuffer, out var fileBuckets, out var parsedSession, out var fileWarning))
             {
                 parsedNow++;
+                parsedBytes += Math.Max(0, stamp.Length);
                 var fileEvents = BucketsToEvents(fileBuckets);
                 var enriched = fileBuckets.Length > 0 ? EnrichSessionMeta(filePath, fileBuckets, parsedSession) : null;
                 _cache[filePath] = new CachedJsonlEntry(stamp, fileEvents, fileBuckets, enriched);
@@ -216,10 +218,10 @@ public sealed class CodexCollector
                     kv.Value.Session);
             }
 
-            _indexCache.UpdateCodex(persistMap);
+            _indexCache.UpdateCodex(persistMap, deferPersist: true);
         }
 
-        LastRunHadHeavyParse = parsedNow > 0;
+        LastRunHadHeavyParse = parsedNow >= 5 || parsedBytes >= 2L * 1024 * 1024;
         sw.Stop();
 
         string zstSuffix = uniqueZstPaths.Count > 0
@@ -268,18 +270,20 @@ public sealed class CodexCollector
     {
         try
         {
-            foreach (var file in Directory.EnumerateFiles(rootDir, "*.jsonl", SearchOption.AllDirectories))
+            foreach (var file in Directory.EnumerateFiles(rootDir, "*.jsonl*", SearchOption.AllDirectories))
             {
-                var full = Path.GetFullPath(file);
-                if (uniquePaths.Add(full))
+                if (file.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase))
                 {
-                    files.Add(full);
+                    var full = Path.GetFullPath(file);
+                    if (uniquePaths.Add(full))
+                    {
+                        files.Add(full);
+                    }
                 }
-            }
-
-            foreach (var zstFile in Directory.EnumerateFiles(rootDir, "*.jsonl.zst", SearchOption.AllDirectories))
-            {
-                uniqueZstPaths.Add(Path.GetFullPath(zstFile));
+                else if (file.EndsWith(".jsonl.zst", StringComparison.OrdinalIgnoreCase))
+                {
+                    uniqueZstPaths.Add(Path.GetFullPath(file));
+                }
             }
         }
         catch (Exception ex)

@@ -140,13 +140,13 @@ public static class DarkPalette
         PillActiveBg: Color.FromArgb(0x0A, 0x2B, 0x22),
         PillActiveText: Color.FromArgb(0x34, 0xD3, 0x99),
         PillActiveBorder: Color.FromArgb(0x16, 0x6A, 0x52),
-        BorderApp: Color.FromArgb(0x0E, 0x4A, 0x39),
-        Border: Color.FromArgb(0x0C, 0x39, 0x2C),
-        BorderHover: Color.FromArgb(0x1A, 0x96, 0xA8),
-        BorderSubtle: Color.FromArgb(0x0A, 0x26, 0x1F),
+        BorderApp: Color.FromArgb(0x16, 0x65, 0x4E),
+        Border: Color.FromArgb(0x13, 0x52, 0x40),
+        BorderHover: Color.FromArgb(0x22, 0xB8, 0xCF),
+        BorderSubtle: Color.FromArgb(0x10, 0x3B, 0x30),
         TextPrimary: Color.FromArgb(0xE2, 0xFD, 0xF4),
         TextSecondary: Color.FromArgb(0x90, 0xDF, 0xBF),
-        TextMuted: Color.FromArgb(0x6C, 0xA6, 0x92),
+        TextMuted: Color.FromArgb(0x74, 0xB0, 0x9B),
         ToolAntigravity: Color.FromArgb(0x4F, 0x8C, 0xFF),
         ToolCodex: Color.FromArgb(0x10, 0xB9, 0x81),
         ToolDsh: Color.FromArgb(0xF5, 0x9E, 0x0B),
@@ -171,14 +171,14 @@ public static class DarkPalette
         ShowDotGrid: true,
         DotGridColor: Color.FromArgb(46, 0x10, 0xB9, 0x81),
         ShowHudCorners: true,
-        HudCornerTopLeft: Color.FromArgb(0x10, 0xB9, 0x81),
+        HudCornerTopLeft: Color.FromArgb(0x34, 0xD3, 0x99),
         HudCornerBottomRight: Color.FromArgb(0x22, 0xD3, 0xEE));
 
-    // 主题 3：晨纸 Pro (Morning Paper+ — 对齐原型 --theme="paper")
+    // 主题 3：晨纸 (Morning Paper — 极简浅白高对比度)
     private static readonly ThemePalette PaperPalette = new(
         Skin: AppThemeSkin.Paper,
-        DisplayName: "晨纸 Pro",
-        FullLabel: "晨纸 Pro · 极简浅白",
+        DisplayName: "晨纸",
+        FullLabel: "晨纸 · 极简浅白",
         IsLight: true,
         PreviewDot: Color.FromArgb(0x94, 0xA3, 0xB8),
         WindowBg: Color.FromArgb(0xF6, 0xF7, 0xFB),
@@ -194,24 +194,24 @@ public static class DarkPalette
         PillActiveBg: Color.FromArgb(0xEB, 0xF2, 0xFF),
         PillActiveText: Color.FromArgb(0x25, 0x63, 0xEB),
         PillActiveBorder: Color.FromArgb(0x93, 0xC5, 0xFD),
-        BorderApp: Color.FromArgb(0xD8, 0xDF, 0xEA),
-        Border: Color.FromArgb(0xE4, 0xE9, 0xF2),
-        BorderHover: Color.FromArgb(0x88, 0xB4, 0xFF),
-        BorderSubtle: Color.FromArgb(0xEE, 0xF1, 0xF7),
+        BorderApp: Color.FromArgb(0xCB, 0xD5, 0xE1),
+        Border: Color.FromArgb(0xD5, 0xDC, 0xE8),
+        BorderHover: Color.FromArgb(0x60, 0x9C, 0xFF),
+        BorderSubtle: Color.FromArgb(0xE5, 0xEA, 0xF3),
         TextPrimary: Color.FromArgb(0x0F, 0x17, 0x2A),
         TextSecondary: Color.FromArgb(0x47, 0x55, 0x69),
-        TextMuted: Color.FromArgb(0x64, 0x74, 0x8B),
-        ToolAntigravity: Color.FromArgb(0x4F, 0x8C, 0xFF),
-        ToolCodex: Color.FromArgb(0x10, 0xB9, 0x81),
-        ToolDsh: Color.FromArgb(0xF5, 0x9E, 0x0B),
-        AccentThink: Color.FromArgb(0x93, 0x33, 0xEA),
-        CyanAccent: Color.FromArgb(0x08, 0x91, 0xB2),
-        CacheHigh: Color.FromArgb(0x05, 0x96, 0x69),
-        CacheMedium: Color.FromArgb(0x25, 0x63, 0xEB),
-        CacheLow: Color.FromArgb(0xD9, 0x77, 0x06),
-        Accent: Color.FromArgb(0x3B, 0x82, 0xF6),
-        LiveGreen: Color.FromArgb(0x10, 0xB9, 0x81),
-        WarningAmber: Color.FromArgb(0xD9, 0x77, 0x06),
+        TextMuted: Color.FromArgb(0x5B, 0x6B, 0x82),
+        ToolAntigravity: Color.FromArgb(0x3B, 0x7A, 0xF0),
+        ToolCodex: Color.FromArgb(0x0D, 0x94, 0x68),
+        ToolDsh: Color.FromArgb(0xC2, 0x6D, 0x0E),
+        AccentThink: Color.FromArgb(0x7C, 0x3A, 0xED),
+        CyanAccent: Color.FromArgb(0x0E, 0x74, 0x90),
+        CacheHigh: Color.FromArgb(0x04, 0x78, 0x57),
+        CacheMedium: Color.FromArgb(0x1D, 0x4E, 0xD8),
+        CacheLow: Color.FromArgb(0xB4, 0x53, 0x09),
+        Accent: Color.FromArgb(0x25, 0x63, 0xEB),
+        LiveGreen: Color.FromArgb(0x05, 0x96, 0x69),
+        WarningAmber: Color.FromArgb(0xB4, 0x53, 0x09),
         DangerRed: Color.FromArgb(0xDC, 0x26, 0x26),
         TrackBg: Color.FromArgb(0xE6, 0xEB, 0xF3),
         CacheReadText: Color.FromArgb(0x04, 0x78, 0x57),
@@ -858,16 +858,29 @@ public static class DarkPalette
             return;
         }
 
-        float arm = Sf(8f, dpi);
+        float arm = Sf(8.5f, dpi);
         float stroke = Math.Max(1.6f, Sf(1.8f, dpi));
+        float inset = stroke * 0.55f;
+        float l = rect.Left + inset;
+        float t = rect.Top + inset;
+        float r = rect.Right - inset;
+        float b = rect.Bottom - inset;
 
-        using var tlPen = new Pen(theme.HudCornerTopLeft, stroke) { StartCap = LineCap.Square, EndCap = LineCap.Square };
-        g.DrawLine(tlPen, rect.Left, rect.Top + arm, rect.Left, rect.Top);
-        g.DrawLine(tlPen, rect.Left, rect.Top, rect.Left + arm, rect.Top);
+        using var tlPen = new Pen(theme.HudCornerTopLeft, stroke)
+        {
+            StartCap = LineCap.Flat,
+            EndCap = LineCap.Flat,
+            LineJoin = LineJoin.Miter
+        };
+        g.DrawLines(tlPen, [new PointF(l, t + arm), new PointF(l, t), new PointF(l + arm, t)]);
 
-        using var brPen = new Pen(theme.HudCornerBottomRight, stroke) { StartCap = LineCap.Square, EndCap = LineCap.Square };
-        g.DrawLine(brPen, rect.Right - arm, rect.Bottom, rect.Right, rect.Bottom);
-        g.DrawLine(brPen, rect.Right, rect.Bottom, rect.Right, rect.Bottom - arm);
+        using var brPen = new Pen(theme.HudCornerBottomRight, stroke)
+        {
+            StartCap = LineCap.Flat,
+            EndCap = LineCap.Flat,
+            LineJoin = LineJoin.Miter
+        };
+        g.DrawLines(brPen, [new PointF(r - arm, b), new PointF(r, b), new PointF(r, b - arm)]);
     }
 
     /// <summary>

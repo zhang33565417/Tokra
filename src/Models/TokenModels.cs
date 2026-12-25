@@ -234,7 +234,9 @@ public sealed record AnalyticsSummary(
     double TopSavingModelCacheRate,
     IReadOnlyList<ProjectSummary>? Projects = null,
     IReadOnlyList<SessionSummary>? RecentSessions = null,
-    int BloatedSessionCount = 0)
+    int BloatedSessionCount = 0,
+    ToolSource? LastActivityTool = null,
+    string? LastActivityModelName = null)
 {
     public IReadOnlyList<ProjectSummary> ProjectList => Projects ?? Array.Empty<ProjectSummary>();
     public IReadOnlyList<SessionSummary> SessionList => RecentSessions ?? Array.Empty<SessionSummary>();

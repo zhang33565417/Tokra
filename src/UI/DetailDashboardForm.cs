@@ -48,6 +48,7 @@ public sealed class DetailDashboardForm : Form
     public event Action<ToolSource?>? ToolFilterChanged;
     public event Action<TokenUnitMode>? UnitModeChanged;
     public event Action<AppThemeSkin>? ThemeSkinChanged;
+    public event Action<double>? DailyBudgetChanged;
     public event Action? ToggleCapsuleRequested;
     public event Action? RefreshRequested;
     public event Action? CloseRequested;
@@ -185,6 +186,7 @@ public sealed class DetailDashboardForm : Form
         {
             Dock = DockStyle.Fill
         };
+        _overviewView.BudgetEditRequested += OpenBudgetEditorDialog;
 
         // ========== 页签 2：阶段 4 完整 52 周热力图 + 24 小时高峰 + 个人纪录 ==========
         _heatmapView = new HeatmapPageView(_toolTip)
@@ -243,6 +245,59 @@ public sealed class DetailDashboardForm : Form
         _allowClose = true;
     }
 
+    public void ApplySavedWindowGeometry(int? x, int? y, int? width, int? height, bool maximized)
+    {
+        if (width is > 0 && height is > 0)
+        {
+            int w = Math.Max(MinimumSize.Width, width.Value);
+            int h = Math.Max(MinimumSize.Height, height.Value);
+            Size = new Size(w, h);
+        }
+
+        if (x.HasValue && y.HasValue)
+        {
+            var candidate = new Rectangle(x.Value, y.Value, Size.Width, Size.Height);
+            bool visibleOnAny = Screen.AllScreens.Any(s =>
+            {
+                Rectangle inter = Rectangle.Intersect(s.WorkingArea, candidate);
+                return inter.Width >= 160 && inter.Height >= 100;
+            });
+
+            if (visibleOnAny)
+            {
+                Rectangle work = Screen.FromRectangle(candidate).WorkingArea;
+                int clampedW = Math.Min(Size.Width, work.Width);
+                int clampedH = Math.Min(Size.Height, work.Height);
+                int clampedX = Math.Clamp(candidate.X, work.Left, Math.Max(work.Left, work.Right - clampedW));
+                int clampedY = Math.Clamp(candidate.Y, work.Top, Math.Max(work.Top, work.Bottom - clampedH));
+                StartPosition = FormStartPosition.Manual;
+                Bounds = new Rectangle(clampedX, clampedY, clampedW, clampedH);
+            }
+        }
+
+        if (maximized)
+        {
+            WindowState = FormWindowState.Maximized;
+        }
+    }
+
+    public (int X, int Y, int Width, int Height, bool Maximized) GetWindowGeometry()
+    {
+        Rectangle r = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        return (r.X, r.Y, Math.Max(MinimumSize.Width, r.Width), Math.Max(MinimumSize.Height, r.Height), WindowState == FormWindowState.Maximized);
+    }
+
+    private void OpenBudgetEditorDialog()
+    {
+        using var dlg = new BudgetEditDialog(_dailyBudgetUsd, _appIcon);
+        if (dlg.ShowDialog(this) == DialogResult.OK && dlg.EnteredBudgetUsd > 0)
+        {
+            _dailyBudgetUsd = dlg.EnteredBudgetUsd;
+            RebindViewFromSnapshot();
+            DailyBudgetChanged?.Invoke(_dailyBudgetUsd);
+        }
+    }
+
     public void SetCapsuleVisibleState(bool visible)
     {
         _headerBar.SetMiniHudActive(visible);
@@ -254,27 +309,70 @@ public sealed class DetailDashboardForm : Form
         _headerBar.SetTabWithoutNotify(tab);
 
         _toolTip.Hide();
+        _projectsView.HideToast();
         _shareView.HideToast();
 
-        _overviewView.Visible = tab == DashboardTab.Overview;
-        _heatmapView.Visible = tab == DashboardTab.Heatmap;
-        _projectsView.Visible = tab == DashboardTab.Projects;
-        _shareView.Visible = tab == DashboardTab.Share;
+        Control target = tab switch
+        {
+            DashboardTab.Heatmap => _heatmapView,
+            DashboardTab.Projects => _projectsView,
+            DashboardTab.Share => _shareView,
+            _ => _overviewView
+        };
 
-        if (_overviewView.Visible)
+        // 1. 在目标页尚处于隐藏态时完成句柄创建、满屏尺寸对齐、无重绘置顶与缓存预热（此时屏幕零变动）
+        if (!target.IsHandleCreated)
         {
-            _overviewView.LayoutSections();
-        }
-        else if (_heatmapView.Visible)
-        {
-            _heatmapView.LayoutSections();
-        }
-        else if (_projectsView.Visible)
-        {
-            _projectsView.LayoutSections();
+            _ = target.Handle;
         }
 
-        _canvasHost.Invalidate(true);
+        Rectangle hostRect = _viewHost.ClientRectangle;
+        if (hostRect.Width > 0 && hostRect.Height > 0 && target.Bounds != hostRect)
+        {
+            target.Bounds = hostRect;
+        }
+
+        switch (tab)
+        {
+            case DashboardTab.Overview:
+                _overviewView.LayoutSections();
+                break;
+            case DashboardTab.Heatmap:
+                _heatmapView.LayoutSections();
+                break;
+            case DashboardTab.Projects:
+                _projectsView.LayoutSections();
+                break;
+            case DashboardTab.Share:
+                _shareView.PrepareForReveal();
+                break;
+        }
+
+        // 2. 先将已预热好的目标页无重绘置顶并显示、单帧覆盖绘制到位，再隐藏被完全遮盖的其余旧页
+        //    （严禁对切换 Visible 的页面使用 WM_SETREDRAW，否则 WM_SETREDRAW(1) 会强制恢复 WS_VISIBLE 导致旧页复活遮挡）
+        _viewHost.SuspendLayout();
+        try
+        {
+            ScrollPerformanceHelper.BringToTopWithoutRedraw(target);
+            if (!target.Visible)
+            {
+                target.Visible = true;
+            }
+
+            if (target.Visible && IsHandleCreated && Visible)
+            {
+                ScrollPerformanceHelper.PaintImmediatelyWithoutErase(target);
+            }
+
+            if (_overviewView != target && _overviewView.Visible) _overviewView.Visible = false;
+            if (_heatmapView != target && _heatmapView.Visible) _heatmapView.Visible = false;
+            if (_projectsView != target && _projectsView.Visible) _projectsView.Visible = false;
+            if (_shareView != target && _shareView.Visible) _shareView.Visible = false;
+        }
+        finally
+        {
+            _viewHost.ResumeLayout(false);
+        }
     }
 
     public void SetRangeWithoutNotify(TimeRangePreset range)
@@ -343,6 +441,7 @@ public sealed class DetailDashboardForm : Form
     {
         base.OnMove(e);
         _toolTip.Hide();
+        _projectsView.HideToast();
         _shareView.HideToast();
     }
 
@@ -350,6 +449,7 @@ public sealed class DetailDashboardForm : Form
     {
         base.OnDeactivate(e);
         _toolTip.Hide();
+        _projectsView.HideToast();
         _shareView.HideToast();
     }
 
@@ -360,6 +460,11 @@ public sealed class DetailDashboardForm : Form
         {
             _toolTip.Hide();
             _shareView.HideToast();
+        }
+        else if (WindowState != FormWindowState.Minimized)
+        {
+            // 主窗体可见后利用空闲期静默预热战绩卡 3 套 1x 轻底图，让首次切到战绩卡 0ms 瞬开
+            _shareView.ScheduleIdleWarmup1x(_viewHost.ClientSize);
         }
     }
 
@@ -405,6 +510,7 @@ public sealed class DetailDashboardForm : Form
         _overviewView.LayoutSections();
         _heatmapView.LayoutSections();
         _projectsView.LayoutSections();
+        _shareView.LayoutSections();
         Invalidate(true);
         Update();
     }
@@ -806,8 +912,117 @@ public sealed class DetailDashboardForm : Form
         }
     }
 
+    private sealed class BudgetEditDialog : Form
+    {
+        private readonly Font _labelFont;
+        private readonly Font _inputFont;
+        private readonly TextBox _input;
+
+        public double EnteredBudgetUsd { get; private set; }
+
+        public BudgetEditDialog(double currentBudgetUsd, Icon appIcon)
+        {
+            EnteredBudgetUsd = currentBudgetUsd;
+            Text = "修改每日预算上限 · Tokra";
+            Icon = appIcon;
+            BackColor = DarkPalette.WindowBg;
+            ForeColor = DarkPalette.TextPrimary;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterParent;
+            AutoScaleMode = AutoScaleMode.None;
+
+            int dpi = DeviceDpi;
+            ClientSize = new Size(DarkPalette.S(340, dpi), DarkPalette.S(152, dpi));
+            _labelFont = DarkPalette.CreateUiPixelFont(11.2f, dpi, FontStyle.Regular);
+            _inputFont = DarkPalette.CreateMonoPixelFont(13f, dpi, FontStyle.Bold);
+
+            var prompt = new Label
+            {
+                Text = "每日等效 API 预算上限（美元 USD）：",
+                ForeColor = DarkPalette.TextSecondary,
+                BackColor = DarkPalette.WindowBg,
+                Font = _labelFont,
+                AutoSize = true,
+                Location = new Point(DarkPalette.S(18, dpi), DarkPalette.S(18, dpi))
+            };
+
+            _input = new TextBox
+            {
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = DarkPalette.Surface,
+                ForeColor = DarkPalette.TextPrimary,
+                Font = _inputFont,
+                Text = currentBudgetUsd.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture),
+                Location = new Point(DarkPalette.S(18, dpi), DarkPalette.S(46, dpi)),
+                Size = new Size(ClientSize.Width - DarkPalette.S(36, dpi), DarkPalette.S(30, dpi))
+            };
+
+            var okBtn = new PillActionButton
+            {
+                Text = "保存",
+                IsActive = true,
+                Size = new Size(DarkPalette.S(82, dpi), DarkPalette.S(30, dpi)),
+                Location = new Point(ClientSize.Width - DarkPalette.S(186, dpi), ClientSize.Height - DarkPalette.S(44, dpi))
+            };
+            okBtn.Click += (_, _) => TryAccept();
+
+            var cancelBtn = new PillActionButton
+            {
+                Text = "取消",
+                Size = new Size(DarkPalette.S(80, dpi), DarkPalette.S(30, dpi)),
+                Location = new Point(ClientSize.Width - DarkPalette.S(96, dpi), ClientSize.Height - DarkPalette.S(44, dpi))
+            };
+            cancelBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+
+            Controls.AddRange([prompt, _input, okBtn, cancelBtn]);
+            KeyPreview = true;
+            KeyDown += (_, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) { e.Handled = true; TryAccept(); }
+                else if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
+            };
+        }
+
+        private void TryAccept()
+        {
+            string raw = _input.Text.Trim().TrimStart('$');
+            if (double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double val)
+                && !double.IsNaN(val) && !double.IsInfinity(val) && val > 0 && val <= 100_000)
+            {
+                EnteredBudgetUsd = Math.Round(val, 2);
+                DialogResult = DialogResult.OK;
+                Close();
+                return;
+            }
+
+            MessageBox.Show(this, "请输入大于 0 的有效美元数值（例如 30 或 50）。", "Tokra", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            _input.Focus();
+            _input.SelectAll();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            DarkPalette.ApplyDarkWindowFrame(Handle, roundedCorners: true, applyCaptionColors: true);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                _labelFont.Dispose();
+                _inputFont.Dispose();
+            }
+        }
+    }
+
     private sealed class DiagnosticsDialog : Form
     {
+        private readonly Font _boxFont;
+
         public DiagnosticsDialog(TokenSnapshot? snapshot, Icon appIcon)
         {
             Text = "数据源诊断 · Tokra Pro";
@@ -822,6 +1037,7 @@ public sealed class DetailDashboardForm : Form
 
             int dpi = DeviceDpi;
             ClientSize = new Size(DarkPalette.S(640, dpi), DarkPalette.S(420, dpi));
+            _boxFont = DarkPalette.CreateMonoPixelFont(11.3f, dpi, FontStyle.Regular);
 
             string reportText = BuildDiagnosticsReport(snapshot);
 
@@ -833,7 +1049,7 @@ public sealed class DetailDashboardForm : Form
                 BorderStyle = BorderStyle.FixedSingle,
                 BackColor = DarkPalette.Surface,
                 ForeColor = DarkPalette.TextPrimary,
-                Font = DarkPalette.CreateMonoPixelFont(11.3f, dpi, FontStyle.Regular),
+                Font = _boxFont,
                 Text = reportText,
                 Location = new Point(DarkPalette.S(16, dpi), DarkPalette.S(16, dpi)),
                 Size = new Size(ClientSize.Width - DarkPalette.S(32, dpi), ClientSize.Height - DarkPalette.S(70, dpi)),
@@ -878,6 +1094,15 @@ public sealed class DetailDashboardForm : Form
         {
             base.OnHandleCreated(e);
             DarkPalette.ApplyDarkWindowFrame(Handle, roundedCorners: true, applyCaptionColors: true);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                _boxFont.Dispose();
+            }
         }
 
         private static string BuildDiagnosticsReport(TokenSnapshot? snap)

@@ -21,11 +21,12 @@ public sealed class ModelBreakdownCard : Control
     private const float HeaderBarLogicalH = 52f;
     private const float ColHeaderLogicalH = 34f;
     private const float RowLogicalH = 50f;
-    private const float DrawerLogicalH = 104f;
-    private const float DrawerCompactLogicalH = 124f;
+    private const float DrawerLogicalH = 114f;
+    private const float DrawerCompactLogicalH = 144f;
     private const float EmptyStateLogicalH = 88f;
     private const float BottomPadLogicalH = 10f;
 
+    private readonly ThemedToolTip? _toolTip;
     private readonly SearchInputBox _searchBox;
     private readonly List<ModelUsageRow> _sourceRows = [];
     private List<ModelUsageRow> _visibleRows = [];
@@ -36,14 +37,16 @@ public sealed class ModelBreakdownCard : Control
     private string? _expandedRowKey;
     private int _hoveredRowIndex = -1;
     private int _hoveredHeaderCol = -1;
+    private string _lastToolTipKey = string.Empty;
 
     private readonly List<(int RowIndex, RectangleF MainRect, RectangleF DrawerRect)> _rowLayouts = [];
     private RectangleF[] _colHeaderRects = new RectangleF[7];
 
     public event Action? PreferredHeightChanged;
 
-    public ModelBreakdownCard()
+    public ModelBreakdownCard(ThemedToolTip? sharedToolTip = null)
     {
+        _toolTip = sharedToolTip;
         DoubleBuffered = true;
         SetStyle(
             ControlStyles.AllPaintingInWmPaint
@@ -224,6 +227,35 @@ public sealed class ModelBreakdownCard : Control
             _hoveredRowIndex = nextRow;
             Invalidate();
         }
+
+        if (_toolTip is not null)
+        {
+            if (nextRow >= 0 && nextRow < _visibleRows.Count)
+            {
+                ModelUsageRow r = _visibleRows[nextRow];
+                string tipKey = $"{r.Tool}|{r.ModelName}|{r.TotalTokens}|{_unitMode}";
+                if (!string.Equals(tipKey, _lastToolTipKey, StringComparison.Ordinal))
+                {
+                    _lastToolTipKey = tipKey;
+                    string provider = string.IsNullOrWhiteSpace(r.ProviderHint) ? r.ToolDisplayName : r.ProviderHint;
+                    string costStr = r.IsFreeModel ? "Free" : ModelPricingService.FormatUsd(r.EstimatedCostUsd);
+                    string tip =
+                        $"{r.ModelName}\n"
+                        + $"来源：{r.ToolDisplayName} · 供应商：{provider}\n"
+                        + $"总消耗：{r.TotalTokens:N0} tokens（{r.Calls:N0} 次调用）\n"
+                        + $"缓存读取：{r.CacheReadTokens:N0}（命中率 {TokenAggregatorService.FormatPercent(r.CacheHitRate)}）\n"
+                        + $"新输入：{r.UncachedInputTokens:N0} · 输出：{r.OutputTokens:N0}（思考 {r.ReasoningTokens:N0}）\n"
+                        + $"等效费用：{costStr} · 缓存已省 {ModelPricingService.FormatUsd(r.CacheSavedUsd)}\n"
+                        + "点击行可展开或收起 4 段 Token 构成解剖";
+                    _toolTip.SetToolTip(this, tip);
+                }
+            }
+            else if (!string.IsNullOrEmpty(_lastToolTipKey))
+            {
+                _lastToolTipKey = string.Empty;
+                _toolTip.SetToolTip(this, string.Empty);
+            }
+        }
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -235,6 +267,12 @@ public sealed class ModelBreakdownCard : Control
             _hoveredRowIndex = -1;
             Cursor = Cursors.Default;
             Invalidate();
+        }
+
+        if (_toolTip is not null && !string.IsNullOrEmpty(_lastToolTipKey))
+        {
+            _lastToolTipKey = string.Empty;
+            _toolTip.SetToolTip(this, string.Empty);
         }
     }
 
@@ -481,7 +519,7 @@ public sealed class ModelBreakdownCard : Control
             ("工具", StringAlignment.Near),
             ("模型", StringAlignment.Near),
             ("新输入", StringAlignment.Far),
-            ("缓存命中率", StringAlignment.Center),
+            ("缓存命中率", StringAlignment.Far),
             ("输出 (含思考)", StringAlignment.Far),
             ("等效费用", StringAlignment.Far),
             ("总 Token", StringAlignment.Far)
@@ -667,11 +705,11 @@ public sealed class ModelBreakdownCard : Control
 
         (string Label, string Val, Color ValColor)[] metrics =
         [
-            ("调用次数: ", $"{row.Calls:N0}", DarkPalette.TextPrimary),
-            ("单次均值: ", FormatDisplayTokens(avgPerCall, _unitMode), DarkPalette.CyanAccent),
+            ("调用: ", $"{row.Calls:N0}", DarkPalette.TextPrimary),
+            ("单次均值: ", FormatDisplayTokens(avgPerCall, _unitMode), DarkPalette.TextPrimary),
             ("缓存复用: ", reuse >= 0.1 ? $"{reuse:0.0}x" : "--", DarkPalette.PillActiveText),
             ("缓存已省: ", ModelPricingService.FormatUsd(row.CacheSavedUsd), DarkPalette.CacheHigh),
-            ("产出性价比: ", valuePerDollar, DarkPalette.WarningAmber)
+            ("产出性价比: ", valuePerDollar, DarkPalette.TextPrimary)
         ];
 
         using var mLabelFont = DarkPalette.CreateUiPixelFont(10.2f, dpi, FontStyle.Regular);
@@ -684,13 +722,13 @@ public sealed class ModelBreakdownCard : Control
         var metricWidths = new (float Lw, float Vw)[metrics.Length];
         for (int i = 0; i < metrics.Length; i++)
         {
-            float lw = g.MeasureString(metrics[i].Label, mLabelFont, 120, StringFormat.GenericTypographic).Width;
+            float lw = g.MeasureString(metrics[i].Label, mLabelFont, 120, StringFormat.GenericTypographic).Width + DarkPalette.Sf(3f, dpi);
             float vw = g.MeasureString(metrics[i].Val, mValFont, 120, StringFormat.GenericTypographic).Width;
             metricWidths[i] = (lw, vw);
             metricsTotalW += lw + vw + (i > 0 ? metricsGap : 0f);
         }
 
-        string title = $"Token 构成解剖 ({row.ModelName})";
+        string title = $"Token 构成解剖 · {row.ModelName}";
         using var titleFont = DarkPalette.CreateUiPixelFont(11.2f, dpi, FontStyle.Bold);
         using var titleBrush = new SolidBrush(DarkPalette.PillActiveText);
         using var sfTitle = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
@@ -766,10 +804,10 @@ public sealed class ModelBreakdownCard : Control
         };
         if (cacheWrite > 0)
         {
-            segments.Add((DarkPalette.CyanAccent, cacheWrite, $"缓存写入 {FormatDisplayTokens(cacheWrite, _unitMode)}"));
+            segments.Add((DarkPalette.CyanAccent, cacheWrite, $"缓存写入 {FormatDisplayTokens(cacheWrite, _unitMode)} ({cacheWrite * 100.0 / total:0.0}%)"));
         }
-        segments.Add((DarkPalette.AccentThink, thinking, $"思考输出 {FormatDisplayTokens(thinking, _unitMode)}"));
-        segments.Add((DarkPalette.ToolDsh, regOut, $"常规输出 {FormatDisplayTokens(regOut, _unitMode)}"));
+        segments.Add((DarkPalette.AccentThink, thinking, $"思考输出 {FormatDisplayTokens(thinking, _unitMode)} ({thinking * 100.0 / total:0.0}%)"));
+        segments.Add((DarkPalette.ToolDsh, regOut, $"常规输出 {FormatDisplayTokens(regOut, _unitMode)} ({regOut * 100.0 / total:0.0}%)"));
 
         var activeSegs = segments.Where(s => s.Val > 0).ToArray();
         if (activeSegs.Length > 0)
@@ -780,7 +818,7 @@ public sealed class ModelBreakdownCard : Control
 
             float gap = activeSegs.Length > 1 ? DarkPalette.Sf(2f, dpi) : 0f;
             float avail = Math.Max(1f, contentW - gap * (activeSegs.Length - 1));
-            float minSeg = DarkPalette.Sf(4.5f, dpi);
+            float minSeg = DarkPalette.Sf(8.5f, dpi);
 
             var segWidths = new float[activeSegs.Length];
             float assigned = 0f;
@@ -792,8 +830,28 @@ public sealed class ModelBreakdownCard : Control
 
             if (assigned > avail)
             {
-                float ratio = avail / assigned;
-                for (int i = 0; i < segWidths.Length; i++) segWidths[i] *= ratio;
+                float excess = assigned - avail;
+                float reducible = 0f;
+                for (int i = 0; i < segWidths.Length; i++)
+                {
+                    if (segWidths[i] > minSeg) reducible += segWidths[i] - minSeg;
+                }
+
+                if (reducible > 0.1f)
+                {
+                    for (int i = 0; i < segWidths.Length; i++)
+                    {
+                        if (segWidths[i] > minSeg)
+                        {
+                            segWidths[i] -= excess * ((segWidths[i] - minSeg) / reducible);
+                        }
+                    }
+                }
+                else
+                {
+                    float ratio = avail / assigned;
+                    for (int i = 0; i < segWidths.Length; i++) segWidths[i] *= ratio;
+                }
             }
 
             float curX = barRect.X;
@@ -808,27 +866,33 @@ public sealed class ModelBreakdownCard : Control
             g.Restore(st);
         }
 
-        // 第 3 行：彩色圆点图例
-        float legY = barRect.Bottom + DarkPalette.Sf(13f, dpi);
-        float legH = DarkPalette.Sf(18f, dpi);
+        // 第 3 行：彩色圆点图例（超出右边界自动折至第 2 行，绝不静默丢项）
+        float legY = barRect.Bottom + DarkPalette.Sf(11f, dpi);
+        float legH = DarkPalette.Sf(17f, dpi);
         float dotD = DarkPalette.Sf(7f, dpi);
         float lx = rect.X + padX;
-        using var legFont = DarkPalette.CreateUiPixelFont(10.3f, dpi, FontStyle.Regular);
+        float rightBound = rect.Right - padX + 2f;
+        using var legFont = DarkPalette.CreateUiPixelFont(10.1f, dpi, FontStyle.Regular);
         using var mutBrush = new SolidBrush(DarkPalette.TextSecondary);
 
         foreach (var seg in segments)
         {
-            float tw = g.MeasureString(seg.Label, legFont, 240, StringFormat.GenericTypographic).Width;
-            float itemW = dotD + DarkPalette.Sf(6f, dpi) + tw;
-            if (lx + itemW > rect.Right - padX + 2f)
+            float tw = g.MeasureString(seg.Label, legFont, 260, StringFormat.GenericTypographic).Width;
+            float itemW = dotD + DarkPalette.Sf(5.5f, dpi) + tw;
+            if (lx > rect.X + padX + 1f && lx + itemW > rightBound)
             {
-                break;
+                lx = rect.X + padX;
+                legY += legH + DarkPalette.Sf(3f, dpi);
+                if (legY + legH > rect.Bottom - DarkPalette.Sf(4f, dpi))
+                {
+                    break;
+                }
             }
 
             using var db = new SolidBrush(seg.Color);
             g.FillEllipse(db, lx, legY + (legH - dotD) * 0.5f, dotD, dotD);
-            g.DrawString(seg.Label, legFont, mutBrush, new RectangleF(lx + dotD + DarkPalette.Sf(6f, dpi), legY, tw + 4f, legH), sfL);
-            lx += itemW + DarkPalette.Sf(18f, dpi);
+            g.DrawString(seg.Label, legFont, mutBrush, new RectangleF(lx + dotD + DarkPalette.Sf(5.5f, dpi), legY, tw + 4f, legH), sfL);
+            lx += itemW + DarkPalette.Sf(16f, dpi);
         }
     }
 
@@ -841,9 +905,10 @@ public sealed class ModelBreakdownCard : Control
 
         float pctW = DarkPalette.Sf(44f, dpi);
         float gap = DarkPalette.Sf(8f, dpi);
-        float barW = Math.Clamp(cell.Width - pctW - gap - DarkPalette.Sf(8f, dpi), DarkPalette.Sf(28f, dpi), DarkPalette.Sf(84f, dpi));
+        float barW = Math.Clamp(cell.Width - pctW - gap - DarkPalette.Sf(4f, dpi), DarkPalette.Sf(28f, dpi), DarkPalette.Sf(86f, dpi));
         float comboW = barW + gap + pctW;
-        float barX = cell.X + Math.Max(0f, (cell.Width - comboW) * 0.5f);
+        // 右对齐与表头「缓存命中率」文字基线严格对齐
+        float barX = Math.Max(cell.X, cell.Right - comboW);
         float barH = DarkPalette.Sf(6f, dpi);
         float barY = cell.Y + (cell.Height - barH) * 0.5f;
 
@@ -917,6 +982,8 @@ public sealed class ModelBreakdownCard : Control
     private sealed class SearchInputBox : Control
     {
         private readonly TextBox _input;
+        private Font? _inputFont;
+        private int _inputFontDpi;
         private bool _focused;
         private bool _clearHovered;
         private RectangleF _clearRect;
@@ -967,9 +1034,37 @@ public sealed class ModelBreakdownCard : Control
             BackColor = DarkPalette.Surface;
             _input.BackColor = DarkPalette.SubtleBg;
             _input.ForeColor = DarkPalette.TextPrimary;
-            _input.Font = DarkPalette.CreateUiPixelFont(11f, DeviceDpi, FontStyle.Regular);
+            int dpi = DeviceDpi;
+            if (_inputFont is null || _inputFontDpi != dpi)
+            {
+                Font? oldFont = _inputFont;
+                Font nextFont = DarkPalette.CreateUiPixelFont(11f, dpi, FontStyle.Regular);
+                _input.Font = nextFont;
+                if (ReferenceEquals(_input.Font, nextFont))
+                {
+                    _inputFont = nextFont;
+                    _inputFontDpi = dpi;
+                    oldFont?.Dispose();
+                }
+                else
+                {
+                    // WinForms Control.Font 按值判等时会保留旧实例引用，此时不能销毁 oldFont
+                    nextFont.Dispose();
+                    _inputFontDpi = dpi;
+                }
+            }
             LayoutInput();
             Invalidate();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                _inputFont?.Dispose();
+                _inputFont = null;
+            }
         }
 
         protected override void OnResize(EventArgs e)

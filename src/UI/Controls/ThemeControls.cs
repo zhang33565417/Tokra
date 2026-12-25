@@ -115,6 +115,46 @@ public sealed class AppCanvasPanel : Panel
         g.FillRectangle(fallback, clipRect);
     }
 
+    /// <summary>
+    /// 通用高速不透明宿主背景填充：位于 AppCanvasPanel 内时直接 O(1) 切片贴图，
+    /// 否则使用直接父容器底色（如 AppHeaderBar 或模态对话框），彻底取代低效的 WinForms 透明背景模拟。
+    /// </summary>
+    public static void PaintHostBackgroundFor(Control child, Graphics g, Rectangle clipRect)
+    {
+        if (clipRect.Width <= 0 || clipRect.Height <= 0)
+        {
+            return;
+        }
+
+        int offsetX = 0;
+        int offsetY = 0;
+        Control? cur = child;
+        AppCanvasPanel? canvas = null;
+
+        while (cur is not null)
+        {
+            if (cur is AppCanvasPanel found)
+            {
+                canvas = found;
+                break;
+            }
+
+            offsetX += cur.Left;
+            offsetY += cur.Top;
+            cur = cur.Parent;
+        }
+
+        if (canvas is not null)
+        {
+            canvas.BlitBackgroundSlice(g, clipRect, offsetX, offsetY);
+            return;
+        }
+
+        Color parentBg = child.Parent is { BackColor.A: > 0 } p ? p.BackColor : DarkPalette.WindowBg;
+        using var fallback = new SolidBrush(parentBg);
+        g.FillRectangle(fallback, clipRect);
+    }
+
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         BlitBackgroundSlice(e.Graphics, e.ClipRectangle, 0, 0);
@@ -127,6 +167,16 @@ public sealed class AppCanvasPanel : Panel
         {
             DisposeBackgroundCache();
         }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (ScrollPerformanceHelper.TryPassthroughFormResizeHitTest(this, ref m))
+        {
+            return;
+        }
+
+        base.WndProc(ref m);
     }
 
     protected override void Dispose(bool disposing)
@@ -240,12 +290,46 @@ public static class ScrollPerformanceHelper
 
     private const int WM_SETREDRAW = 0x000B;
     private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOREDRAW = 0x0008;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint RDW_INVALIDATE = 0x0001;
     private const uint RDW_ALLCHILDREN = 0x0080;
     private const uint RDW_UPDATENOW = 0x0100;
+
+    /// <summary>
+    /// 在控件尚处于隐藏状态时将其原生 Z-Order 调整至顶层（不触发重绘与 Dock 布局抖动）。
+    /// </summary>
+    public static void BringToTopWithoutRedraw(Control control)
+    {
+        if (!control.IsHandleCreated)
+        {
+            return;
+        }
+
+        SetWindowPos(
+            control.Handle,
+            IntPtr.Zero, // HWND_TOP
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+    }
+
+    /// <summary>
+    /// 同步完成指定控件及其子控件的立即重绘（不发 WM_SETREDRAW、不发 RDW_ERASE，避免闪烁或篡改 WS_VISIBLE）。
+    /// </summary>
+    public static void PaintImmediatelyWithoutErase(Control control)
+    {
+        if (!control.IsHandleCreated)
+        {
+            return;
+        }
+
+        RedrawWindow(control.Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    }
 
     public static int ComputeWheelStepPx(int wheelDelta, int dpi, ref double remainder, float pixelsPerNotch = 84f)
     {
@@ -370,6 +454,45 @@ public static class ScrollPerformanceHelper
         return visible;
     }
 
+    /// <summary>
+    /// 贴边子控件（顶栏 / 主画布）在紧贴无边框主窗体 6px 缩放边缘时向父窗体透传 WM_NCHITTEST，
+    /// 避免子控件吞掉父窗体的四周/四角拖拽缩放热区。
+    /// </summary>
+    public static bool TryPassthroughFormResizeHitTest(Control child, ref Message m)
+    {
+        const int WM_NCHITTEST = 0x0084;
+        const int HTTRANSPARENT = -1;
+
+        if (m.Msg != WM_NCHITTEST)
+        {
+            return false;
+        }
+
+        Form? form = child.FindForm();
+        if (form is null || form.WindowState != FormWindowState.Normal || !form.IsHandleCreated)
+        {
+            return false;
+        }
+
+        long lp = m.LParam.ToInt64();
+        int screenX = unchecked((short)(lp & 0xFFFF));
+        int screenY = unchecked((short)((lp >> 16) & 0xFFFF));
+        Point pt = form.PointToClient(new Point(screenX, screenY));
+        int grip = DarkPalette.S(6f, form.DeviceDpi);
+
+        bool nearEdge = pt.X <= grip
+            || pt.X >= form.ClientSize.Width - grip
+            || pt.Y <= grip
+            || pt.Y >= form.ClientSize.Height - grip;
+        if (!nearEdge)
+        {
+            return false;
+        }
+
+        m.Result = (IntPtr)HTTRANSPARENT;
+        return true;
+    }
+
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
@@ -389,6 +512,16 @@ public static class ScrollPerformanceHelper
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool EndDeferWindowPos(IntPtr hWinPosInfo);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        uint uFlags);
 
     [DllImport("user32.dll")]
     private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
@@ -532,12 +665,16 @@ public sealed class SegmentedPillBar<T> : Control where T : notnull
         SetStyle(
             ControlStyles.AllPaintingInWmPaint
             | ControlStyles.OptimizedDoubleBuffer
-            | ControlStyles.SupportsTransparentBackColor
             | ControlStyles.UserPaint
             | ControlStyles.ResizeRedraw,
             true);
         Cursor = Cursors.Hand;
-        BackColor = Color.Transparent;
+        BackColor = DarkPalette.WindowBg;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        AppCanvasPanel.PaintHostBackgroundFor(this, e.Graphics, e.ClipRectangle);
     }
 
     public Size GetPreferredBarSize(int height)
@@ -822,12 +959,16 @@ public sealed class PillActionButton : Control
         SetStyle(
             ControlStyles.AllPaintingInWmPaint
             | ControlStyles.OptimizedDoubleBuffer
-            | ControlStyles.SupportsTransparentBackColor
             | ControlStyles.UserPaint
             | ControlStyles.ResizeRedraw,
             true);
         Cursor = Cursors.Hand;
-        BackColor = Color.Transparent;
+        BackColor = DarkPalette.WindowBg;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        AppCanvasPanel.PaintHostBackgroundFor(this, e.Graphics, e.ClipRectangle);
     }
 
     public Size GetPreferredButtonSize(int height)
@@ -1089,12 +1230,16 @@ public sealed class WindowChromeButton : Control
         SetStyle(
             ControlStyles.AllPaintingInWmPaint
             | ControlStyles.OptimizedDoubleBuffer
-            | ControlStyles.SupportsTransparentBackColor
             | ControlStyles.UserPaint
             | ControlStyles.ResizeRedraw,
             true);
         Cursor = Cursors.Hand;
-        BackColor = Color.Transparent;
+        BackColor = DarkPalette.WindowBg;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        AppCanvasPanel.PaintHostBackgroundFor(this, e.Graphics, e.ClipRectangle);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -1252,133 +1397,6 @@ public static class PillIconRenderer
                 g.DrawLine(pen, r.X + r.Width * 0.25f, r.Bottom - r.Height * 0.06f, r.X + r.Width * 0.75f, r.Bottom - r.Height * 0.06f);
                 break;
             }
-        }
-    }
-}
-
-/// <summary>
-/// 阶段 1 过渡页签占位卡：展示该页签在后续迁移阶段的真实数据接入规划，并同步响应全部 5 套主题样式。
-/// </summary>
-public sealed class StagePlaceholderView : Control
-{
-    private readonly string _badgeText;
-    private readonly string _title;
-    private readonly string _description;
-    private readonly string[] _plannedItems;
-    private string _liveSummary = "正在等待本地数据快照...";
-
-    public StagePlaceholderView(string badgeText, string title, string description, string[] plannedItems)
-    {
-        _badgeText = badgeText;
-        _title = title;
-        _description = description;
-        _plannedItems = plannedItems;
-
-        DoubleBuffered = true;
-        SetStyle(
-            ControlStyles.AllPaintingInWmPaint
-            | ControlStyles.OptimizedDoubleBuffer
-            | ControlStyles.SupportsTransparentBackColor
-            | ControlStyles.UserPaint
-            | ControlStyles.ResizeRedraw,
-            true);
-        BackColor = Color.Transparent;
-    }
-
-    public void UpdateLiveSummary(string summaryText)
-    {
-        _liveSummary = summaryText;
-        Invalidate();
-    }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics;
-        DarkPalette.ConfigureHighQuality(g);
-        int dpi = DeviceDpi;
-
-        float maxCardW = Math.Min(Width - DarkPalette.Sf(16f, dpi), DarkPalette.Sf(720f, dpi));
-        float cardH = Math.Min(Height - DarkPalette.Sf(16f, dpi), DarkPalette.Sf(330f, dpi));
-        float cardX = (Width - maxCardW) * 0.5f;
-        float cardY = Math.Max(DarkPalette.Sf(12f, dpi), (Height - cardH) * 0.36f);
-        var cardRect = new RectangleF(cardX, cardY, maxCardW, cardH);
-
-        DarkPalette.PaintBentoCard(g, cardRect, dpi, hovered: false);
-
-        float pad = DarkPalette.Sf(28f, dpi);
-        float x = cardRect.X + pad;
-        float y = cardRect.Y + pad;
-        float contentW = Math.Max(40f, cardRect.Width - pad * 2f);
-
-        // 顶部阶段徽章
-        using (var badgeFont = DarkPalette.CreateUiPixelFont(10.6f, dpi, FontStyle.Bold))
-        {
-            SizeF bSize = g.MeasureString(_badgeText, badgeFont, 300, StringFormat.GenericTypographic);
-            var bRect = new RectangleF(x, y, bSize.Width + DarkPalette.Sf(18f, dpi), DarkPalette.Sf(24f, dpi));
-            using var bFill = new SolidBrush(DarkPalette.PillActiveBg);
-            using var bBorder = new Pen(DarkPalette.PillActiveBorder, 1f);
-            using var bText = new SolidBrush(DarkPalette.PillActiveText);
-            using var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            DarkPalette.FillRoundedRect(g, bFill, bRect, bRect.Height * 0.5f);
-            DarkPalette.DrawRoundedRect(g, bBorder, bRect, bRect.Height * 0.5f);
-            g.DrawString(_badgeText, badgeFont, bText, bRect, sfC);
-            y = bRect.Bottom + DarkPalette.Sf(14f, dpi);
-        }
-
-        // 主标题
-        using (var titleFont = DarkPalette.CreateUiPixelFont(20f, dpi, FontStyle.Bold))
-        using (var titleBrush = new SolidBrush(DarkPalette.TextPrimary))
-        {
-            g.DrawString(_title, titleFont, titleBrush, new RectangleF(x, y, contentW, DarkPalette.Sf(30f, dpi)));
-            y += DarkPalette.Sf(34f, dpi);
-        }
-
-        // 简介
-        using (var descFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular))
-        using (var descBrush = new SolidBrush(DarkPalette.TextSecondary))
-        {
-            g.DrawString(_description, descFont, descBrush, new RectangleF(x, y, contentW, DarkPalette.Sf(42f, dpi)));
-            y += DarkPalette.Sf(46f, dpi);
-        }
-
-        // 真实数据已连接提示条
-        var liveRect = new RectangleF(x, y, contentW, DarkPalette.Sf(34f, dpi));
-        using (var liveBg = new SolidBrush(DarkPalette.SubtleBg))
-        using (var liveBorder = new Pen(DarkPalette.BorderSubtle, 1f))
-        {
-            DarkPalette.FillRoundedRect(g, liveBg, liveRect, DarkPalette.Sf(DarkPalette.ControlRadius, dpi));
-            DarkPalette.DrawRoundedRect(g, liveBorder, liveRect, DarkPalette.Sf(DarkPalette.ControlRadius, dpi));
-        }
-        using (var dotBrush = new SolidBrush(DarkPalette.LiveGreen))
-        {
-            float d = DarkPalette.Sf(6.5f, dpi);
-            g.FillEllipse(dotBrush, liveRect.X + DarkPalette.Sf(12f, dpi), liveRect.Y + (liveRect.Height - d) * 0.5f, d, d);
-        }
-        using (var liveFont = DarkPalette.CreateUiPixelFont(11.3f, dpi, FontStyle.Regular))
-        using (var liveBrush = new SolidBrush(DarkPalette.TextPrimary))
-        using (var sfL = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-        {
-            float tx = liveRect.X + DarkPalette.Sf(26f, dpi);
-            g.DrawString(_liveSummary, liveFont, liveBrush, new RectangleF(tx, liveRect.Y, Math.Max(20f, liveRect.Right - tx - DarkPalette.Sf(10f, dpi)), liveRect.Height), sfL);
-        }
-        y = liveRect.Bottom + DarkPalette.Sf(16f, dpi);
-
-        // 计划接入项列表
-        using var itemFont = DarkPalette.CreateUiPixelFont(11.4f, dpi, FontStyle.Regular);
-        using var itemBrush = new SolidBrush(DarkPalette.TextSecondary);
-        using var bulletBrush = new SolidBrush(DarkPalette.Accent);
-        float rowH = DarkPalette.Sf(22f, dpi);
-        foreach (string item in _plannedItems)
-        {
-            if (y + rowH > cardRect.Bottom - DarkPalette.Sf(12f, dpi))
-            {
-                break;
-            }
-
-            float bd = DarkPalette.Sf(5f, dpi);
-            g.FillEllipse(bulletBrush, x + DarkPalette.Sf(2f, dpi), y + (rowH - bd) * 0.5f, bd, bd);
-            g.DrawString(item, itemFont, itemBrush, new RectangleF(x + DarkPalette.Sf(14f, dpi), y, contentW - DarkPalette.Sf(14f, dpi), rowH));
-            y += rowH;
         }
     }
 }

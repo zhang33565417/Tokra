@@ -158,6 +158,7 @@ internal static class Program
         EnsureConsoleAttached();
         try
         {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             ApplicationConfiguration.Initialize();
 
@@ -422,21 +423,28 @@ internal static class Program
 
             using (var titleFont = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Bold))
             using (var titleBrush = new SolidBrush(DarkPalette.TextSecondary))
+            using (var tagFont = DarkPalette.CreateUiPixelFont(9.0f, dpi, FontStyle.Regular))
+            using (var tagBrush = new SolidBrush(DarkPalette.TextMuted))
             {
                 g.DrawString(DarkPalette.Current.FullLabel, titleFont, titleBrush, x + innerPad, pad + DarkPalette.S(12f, dpi));
+
+                using Bitmap compact = capsule.RenderStateBitmap(HudVisualMode.CompactCapsule, simulatePulse: i == 0);
+                g.DrawImageUnscaled(compact, x + innerPad, pad + DarkPalette.S(42f, dpi));
+
+                using Bitmap stripV = capsule.RenderStateBitmap(HudVisualMode.DockedStrip, HudDockEdge.Right, simulatePulse: i == 0);
+                int svX = x + colW - stripV.Width - innerPad;
+                int svY = pad + DarkPalette.S(38f, dpi);
+                g.DrawImageUnscaled(stripV, svX, svY);
+
+                using Bitmap stripH = capsule.RenderStateBitmap(HudVisualMode.DockedStrip, HudDockEdge.Top);
+                int shY = pad + DarkPalette.S(86f, dpi);
+                g.DrawImageUnscaled(stripH, x + innerPad, shY);
+                g.DrawString("贴边自动收起细光条（上 / 侧边）", tagFont, tagBrush, x + innerPad + stripH.Width + DarkPalette.S(8f, dpi), shY - DarkPalette.S(4f, dpi));
+
+                // 三套皮肤统一采用向上展开结构，确保并排对比行对齐清晰
+                using Bitmap expanded = capsule.RenderStateBitmap(HudVisualMode.ExpandedCard, expandsUpward: true);
+                g.DrawImageUnscaled(expanded, x + innerPad, pad + DarkPalette.S(112f, dpi));
             }
-
-            using Bitmap compact = capsule.RenderStateBitmap(HudVisualMode.CompactCapsule, simulatePulse: i == 0);
-            g.DrawImageUnscaled(compact, x + innerPad, pad + DarkPalette.S(42f, dpi));
-
-            using Bitmap stripV = capsule.RenderStateBitmap(HudVisualMode.DockedStrip, HudDockEdge.Right, simulatePulse: i == 0);
-            g.DrawImageUnscaled(stripV, x + colW - stripV.Width - innerPad, pad + DarkPalette.S(38f, dpi));
-
-            using Bitmap stripH = capsule.RenderStateBitmap(HudVisualMode.DockedStrip, HudDockEdge.Top);
-            g.DrawImageUnscaled(stripH, x + innerPad, pad + DarkPalette.S(86f, dpi));
-
-            using Bitmap expanded = capsule.RenderStateBitmap(HudVisualMode.ExpandedCard, expandsUpward: i != 2);
-            g.DrawImageUnscaled(expanded, x + innerPad, pad + DarkPalette.S(110f, dpi));
         }
 
         DarkPalette.ApplySkin(AppThemeSkin.Obsidian);
@@ -806,11 +814,14 @@ internal static class Program
 
         private readonly AppSettingsStore _settingsStore;
         private readonly AppSettings _settings;
+        private readonly CollectorIndexCache _indexCache;
         private readonly TokenAggregatorService _aggregator;
         private readonly LocalUsageWatcher _usageWatcher;
         private readonly TrayController _tray;
         private readonly FloatingCapsuleForm _capsule;
         private DetailDashboardForm? _dashboard;
+        // UI 线程维护可交互状态，后台回收任务执行时读取，避免跨线程查询窗体属性。
+        private volatile bool _dashboardActive;
         private readonly System.Windows.Forms.Timer _refreshTimer;
         private readonly CancellationTokenSource _shutdownCts = new();
         private readonly EventWaitHandle? _activateEvent;
@@ -825,13 +836,15 @@ internal static class Program
             _settingsStore = new AppSettingsStore();
             _settings = _settingsStore.Load();
 
-            // 与系统实际注册表自启项保持同步，并先应用已保存皮肤
-            bool realAutoStart = _settingsStore.IsAutoStartEnabled();
+            // 与系统实际注册表自启项保持同步（校验路径指向当前可执行文件），并先应用已保存皮肤
+            string currentExePath = Environment.ProcessPath ?? Application.ExecutablePath;
+            bool realAutoStart = _settingsStore.IsAutoStartEnabled(currentExePath);
             _settings.StartWithWindows = realAutoStart;
             DarkPalette.ApplySkin(_settings.ThemeSkin);
 
             var dataPaths = DataSourcePaths.CreateDefault();
-            _aggregator = new TokenAggregatorService(dataPaths, new CollectorIndexCache());
+            _indexCache = new CollectorIndexCache(persistDebounceMs: 30_000);
+            _aggregator = new TokenAggregatorService(dataPaths, _indexCache);
             _usageWatcher = new LocalUsageWatcher(dataPaths);
 
             _tray = new TrayController(BuildTrayMenuState());
@@ -973,6 +986,12 @@ internal static class Program
             }
 
             var form = new DetailDashboardForm(_settings.LastRange, _settings.UnitMode, _settings.DailyBudgetUsd);
+            form.ApplySavedWindowGeometry(
+                _settings.DashboardX,
+                _settings.DashboardY,
+                _settings.DashboardWidth,
+                _settings.DashboardHeight,
+                _settings.DashboardMaximized);
             form.RangeChanged += range =>
             {
                 _settings.LastRange = range;
@@ -986,9 +1005,20 @@ internal static class Program
             };
             form.UnitModeChanged += ApplyUnitMode;
             form.ThemeSkinChanged += ApplyThemeSkin;
+            form.DailyBudgetChanged += budgetUsd =>
+            {
+                _settings.DailyBudgetUsd = budgetUsd;
+                SaveSettingsSafely();
+            };
             form.ToggleCapsuleRequested += ToggleCapsuleVisibility;
             form.RefreshRequested += () => _ = RefreshDataAsync();
             form.CloseRequested += CloseDashboardToFreeMemory;
+            void UpdateTrimState(object? sender, EventArgs e)
+            {
+                _dashboardActive = form.Visible && form.WindowState != FormWindowState.Minimized;
+            }
+            form.VisibleChanged += UpdateTrimState;
+            form.Resize += UpdateTrimState;
             form.SetCapsuleVisibleState(_settings.CapsuleVisible);
             form.SetRefreshing(_isRefreshing);
             _dashboard = form;
@@ -1053,13 +1083,26 @@ internal static class Program
             _dashboard = null;
             if (form is not null && !form.IsDisposed)
             {
+                SaveDashboardGeometry(form);
                 form.AllowCloseForShutdown();
                 form.Close();
                 form.Dispose();
             }
 
+            _dashboardActive = false;
             SyncTrayState();
             ScheduleTrim(delayMs: 250, compactLoh: true);
+        }
+
+        private void SaveDashboardGeometry(DetailDashboardForm form)
+        {
+            var (x, y, w, h, max) = form.GetWindowGeometry();
+            _settings.DashboardX = x;
+            _settings.DashboardY = y;
+            _settings.DashboardWidth = w;
+            _settings.DashboardHeight = h;
+            _settings.DashboardMaximized = max;
+            SaveSettingsSafely();
         }
 
         private void ToggleCapsuleVisibility()
@@ -1219,7 +1262,7 @@ internal static class Program
             try
             {
                 _settingsStore.SetAutoStart(target, exePath);
-                _settings.StartWithWindows = _settingsStore.IsAutoStartEnabled();
+                _settings.StartWithWindows = _settingsStore.IsAutoStartEnabled(exePath);
                 SaveSettingsSafely();
             }
             catch (Exception ex)
@@ -1311,7 +1354,11 @@ internal static class Program
                 }
                 else
                 {
-                    _ = Task.Run(() => MemoryTrimmer.TrimIfNeeded(heavyParse));
+                    // 重扫描可能触发阻塞式压缩，主窗口交互期间留到关窗后统一回收。
+                    _ = Task.Run(() =>
+                    {
+                        if (!_dashboardActive) MemoryTrimmer.TrimIfNeeded(heavyParse);
+                    });
                 }
             }
             catch (OperationCanceledException)
@@ -1340,7 +1387,8 @@ internal static class Program
                 try
                 {
                     await Task.Delay(delayMs, ct).ConfigureAwait(false);
-                    if (!_exiting && !ct.IsCancellationRequested)
+                    // 首次扫描或关窗后排队的任务执行前，用户可能已打开主窗口。
+                    if (!_exiting && !ct.IsCancellationRequested && !_dashboardActive)
                     {
                         MemoryTrimmer.TrimSelf(compactLoh);
                     }
@@ -1408,6 +1456,7 @@ internal static class Program
             _refreshTimer.Stop();
             _usageWatcher.Dispose();
             _shutdownCts.Cancel();
+            _aggregator.FlushIndexCache();
 
             if (!_capsule.IsDisposed)
             {
@@ -1424,6 +1473,7 @@ internal static class Program
 
             if (_dashboard is { IsDisposed: false } d)
             {
+                SaveDashboardGeometry(d);
                 d.AllowCloseForShutdown();
                 d.Close();
                 d.Dispose();
@@ -1445,6 +1495,7 @@ internal static class Program
                 _shutdownCts.Cancel();
                 _activateEvent?.Dispose();
                 _shutdownCts.Dispose();
+                _indexCache.Dispose();
                 _tray.Dispose();
                 if (!_capsule.IsDisposed) _capsule.Dispose();
                 if (_dashboard is { IsDisposed: false } d) d.Dispose();

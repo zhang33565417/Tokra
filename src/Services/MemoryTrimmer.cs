@@ -15,8 +15,9 @@ namespace Tokra.Services;
 /// </summary>
 public static class MemoryTrimmer
 {
-    private const long TrimThresholdBytes = 38L * 1024L * 1024L;
-    private const long CooldownMs = 15_000L;
+    private const long TrimThresholdBytes = 64L * 1024L * 1024L;
+    private const long CooldownMs = 60_000L;
+    private const long HeavyCooldownMs = 20_000L;
 
     private static long _lastTrimTick = long.MinValue / 2;
 
@@ -37,16 +38,16 @@ public static class MemoryTrimmer
                 GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
                 GC.WaitForPendingFinalizers();
                 GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+                IntPtr currentProcess = GetCurrentProcess();
+                if (!EmptyWorkingSet(currentProcess))
+                {
+                    SetProcessWorkingSetSizeEx(currentProcess, new IntPtr(-1), new IntPtr(-1), 0);
+                }
             }
             else
             {
                 GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false, compacting: false);
-            }
-
-            IntPtr currentProcess = GetCurrentProcess();
-            if (!EmptyWorkingSet(currentProcess))
-            {
-                SetProcessWorkingSetSizeEx(currentProcess, new IntPtr(-1), new IntPtr(-1), 0);
             }
 
             Interlocked.Exchange(ref _lastTrimTick, Environment.TickCount64);
@@ -66,7 +67,8 @@ public static class MemoryTrimmer
 
         long now = Environment.TickCount64;
         long last = Interlocked.Read(ref _lastTrimTick);
-        if (!forceAfterHeavyScan && (now - last) < CooldownMs)
+        long requiredCooldown = forceAfterHeavyScan ? HeavyCooldownMs : CooldownMs;
+        if ((now - last) < requiredCooldown)
         {
             return;
         }

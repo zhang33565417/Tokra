@@ -554,7 +554,7 @@ public sealed class OverviewKpiStrip : Panel
             float ringY = card.Y + DarkPalette.Sf(54f, dpi);
 
             float leftW = Math.Max(60f, ringX - (card.X + padX) - DarkPalette.Sf(10f, dpi));
-            PaintHeroNumber(g, new RectangleF(card.X + padX - DarkPalette.Sf(1f, dpi), card.Y + DarkPalette.Sf(46f, dpi), leftW, DarkPalette.Sf(34f, dpi)), _rateText, rateColor, dpi);
+            PaintHeroNumber(g, new RectangleF(card.X + padX - DarkPalette.Sf(1f, dpi), card.Y + DarkPalette.Sf(42f, dpi), leftW, DarkPalette.Sf(34f, dpi)), _rateText, rateColor, dpi);
 
             using (var subFont = DarkPalette.CreateUiPixelFont(10.4f, dpi, FontStyle.Regular))
             using (var subBrush = new SolidBrush(DarkPalette.TextSecondary))
@@ -641,11 +641,11 @@ public sealed class OverviewKpiStrip : Panel
             float padX = DarkPalette.Sf(16f, dpi);
             float contentW = Math.Max(20f, card.Width - padX * 2f);
 
-            PaintHeroNumber(g, new RectangleF(card.X + padX - DarkPalette.Sf(1f, dpi), card.Y + DarkPalette.Sf(38f, dpi), contentW, DarkPalette.Sf(32f, dpi)), _heroText, DarkPalette.TextPrimary, dpi);
+            PaintHeroNumber(g, new RectangleF(card.X + padX - DarkPalette.Sf(1f, dpi), card.Y + DarkPalette.Sf(42f, dpi), contentW, DarkPalette.Sf(34f, dpi)), _heroText, DarkPalette.TextPrimary, dpi);
 
             // 副文：含思考 + 紫色高亮数字
-            float subY = card.Y + DarkPalette.Sf(72f, dpi);
-            float subH = DarkPalette.Sf(16f, dpi);
+            float subY = card.Y + DarkPalette.Sf(78f, dpi);
+            float subH = DarkPalette.Sf(15f, dpi);
             using (var regFont = DarkPalette.CreateUiPixelFont(10.5f, dpi, FontStyle.Regular))
             using (var boldFont = DarkPalette.CreateUiPixelFont(10.5f, dpi, FontStyle.Bold))
             using (var secBrush = new SolidBrush(DarkPalette.TextSecondary))
@@ -755,11 +755,11 @@ public sealed class OverviewKpiStrip : Panel
             float padX = DarkPalette.Sf(16f, dpi);
             float contentW = Math.Max(20f, card.Width - padX * 2f);
 
-            PaintHeroNumber(g, new RectangleF(card.X + padX - DarkPalette.Sf(1f, dpi), card.Y + DarkPalette.Sf(46f, dpi), contentW, DarkPalette.Sf(36f, dpi)), _costText, DarkPalette.TextPrimary, dpi);
+            PaintHeroNumber(g, new RectangleF(card.X + padX - DarkPalette.Sf(1f, dpi), card.Y + DarkPalette.Sf(42f, dpi), contentW, DarkPalette.Sf(34f, dpi)), _costText, DarkPalette.TextPrimary, dpi);
 
-            // 底部绿色高亮节省胶囊（左侧矢量勾选圆标 + 文案，避免重复出现双 $）
-            float pillH = DarkPalette.Sf(26f, dpi);
-            float pillY = card.Bottom - DarkPalette.Sf(40f, dpi);
+            // 底部绿色高亮节省胶囊（左侧矢量勾选圆标 + 文案，与其余卡片底部留白一致）
+            float pillH = DarkPalette.Sf(25f, dpi);
+            float pillY = card.Bottom - DarkPalette.Sf(38f, dpi);
             using var pillFont = DarkPalette.CreateUiPixelFont(10.6f, dpi, FontStyle.Bold);
             float iconD = DarkPalette.Sf(12f, dpi);
             float iconGap = DarkPalette.Sf(6f, dpi);

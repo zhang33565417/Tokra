@@ -449,7 +449,7 @@ public sealed class HeatmapPageView : Panel
             }
 
             float padX = DarkPalette.Sf(18f, dpi);
-            float dayLabelW = DarkPalette.Sf(22f, dpi);
+            float dayLabelW = DarkPalette.Sf(20f, dpi);
             float gridLeft = padX + dayLabelW;
             float gridTop = DarkPalette.Sf(78f, dpi);
             bool narrowLegendBottom = Width < DarkPalette.S(900f, dpi);
@@ -459,13 +459,14 @@ public sealed class HeatmapPageView : Panel
 
             const int cols = 52;
             const int rows = 7;
-            float gap = DarkPalette.Sf(Width < DarkPalette.S(920f, dpi) ? 2.5f : 3.4f, dpi);
+            float gap = DarkPalette.Sf(Width < DarkPalette.S(920f, dpi) ? 2.5f : 3.2f, dpi);
             float cellByW = (availW - gap * (cols - 1)) / cols;
             float cellByH = (availH - gap * (rows - 1)) / rows;
             float cellSize = Math.Clamp(Math.Min(cellByW, cellByH), DarkPalette.Sf(8f, dpi), DarkPalette.Sf(17.5f, dpi));
 
+            // 保持矩阵右沿与右上角「少-多」图例严格对齐（左右留白对称，不再右移溢出）
             float actualGridW = cols * cellSize + (cols - 1) * gap;
-            float startX = gridLeft + Math.Max(0f, (availW - actualGridW) * 0.5f);
+            float startX = Math.Max(gridLeft, Width - padX - actualGridW);
 
             // 采用开发者熟悉的 GitHub 贡献图惯例：固定周一为第 0 行、周日为第 6 行，最右列截断至今天
             DateOnly today = DateOnly.FromDateTime(DateTime.Now.Date);
@@ -559,8 +560,8 @@ public sealed class HeatmapPageView : Panel
 
             return level switch
             {
-                1 => Color.FromArgb(0x06, 0x4E, 0x3B),
-                2 => Color.FromArgb(0x05, 0x96, 0x69),
+                1 => Color.FromArgb(0x0D, 0x6B, 0x50),
+                2 => Color.FromArgb(0x10, 0xA3, 0x72),
                 3 => Color.FromArgb(0x34, 0xD3, 0x99),
                 _ => Color.FromArgb(0x67, 0xE8, 0xF9)
             };
@@ -694,13 +695,13 @@ public sealed class HeatmapPageView : Panel
                 }
 
                 string[] weekLabels = ["一", "", "三", "", "五", "", "日"];
-                float leftLabelX = padX;
+                float leftLabelX = Math.Max(padX, _cells[0].Rect.X - DarkPalette.Sf(18f, dpi));
                 for (int row = 0; row < 7; row += 2)
                 {
                     var sample = _cells.FirstOrDefault(c => c.Row == row);
                     if (sample.Rect.Height > 0)
                     {
-                        g.DrawString(weekLabels[row], axisFont, axisBrush, new RectangleF(leftLabelX, sample.Rect.Y, DarkPalette.Sf(18f, dpi), sample.Rect.Height), sfAxis);
+                        g.DrawString(weekLabels[row], axisFont, axisBrush, new RectangleF(leftLabelX, sample.Rect.Y + DarkPalette.Sf(0.6f, dpi), DarkPalette.Sf(16f, dpi), sample.Rect.Height), sfAxis);
                     }
                 }
             }
@@ -882,6 +883,15 @@ public sealed class HeatmapPageView : Panel
                     : $"单时峰值: {peakHour:D2}:00")
                 : "黄金时段: 暂无";
 
+            string scopeHint = _snapshot?.Range switch
+            {
+                TimeRangePreset.Today => "今日",
+                TimeRangePreset.Last7Days => "近7天",
+                TimeRangePreset.Last30Days => "近30天",
+                TimeRangePreset.AllTime => "全部",
+                _ => "当前"
+            };
+
             using (var titleFont = DarkPalette.CreateUiPixelFont(13f, dpi, FontStyle.Bold))
             using (var titleBrush = new SolidBrush(DarkPalette.TextPrimary))
             using (var goldFont = DarkPalette.CreateUiPixelFont(10.2f, dpi, FontStyle.Bold))
@@ -890,11 +900,11 @@ public sealed class HeatmapPageView : Panel
             using (var sfR = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
             {
                 float goldW = g.MeasureString(goldenText, goldFont, 320, StringFormat.GenericTypographic).Width + DarkPalette.Sf(8f, dpi);
-                g.DrawString("24小时编码高峰分布 (00:00 – 23:00)", titleFont, titleBrush, new RectangleF(padX, topY, Math.Max(80f, card.Width - padX * 2f - goldW), DarkPalette.Sf(19f, dpi)), sfL);
+                g.DrawString($"24小时编码高峰分布 · {scopeHint}", titleFont, titleBrush, new RectangleF(padX, topY, Math.Max(80f, card.Width - padX * 2f - goldW), DarkPalette.Sf(19f, dpi)), sfL);
                 g.DrawString(goldenText, goldFont, goldBrush, new RectangleF(card.Right - padX - goldW, topY, goldW, DarkPalette.Sf(19f, dpi)), sfR);
             }
 
-            float plotTop = card.Y + DarkPalette.Sf(54f, dpi);
+            float plotTop = card.Y + DarkPalette.Sf(56f, dpi);
             float plotBottom = card.Bottom - DarkPalette.Sf(34f, dpi);
             _plotRect = new RectangleF(padX, plotTop, Math.Max(60f, card.Width - padX * 2f), Math.Max(40f, plotBottom - plotTop));
 
@@ -905,6 +915,15 @@ public sealed class HeatmapPageView : Panel
                 {
                     if (hours[h].TotalTokens > maxVal) maxVal = hours[h].TotalTokens;
                 }
+            }
+
+            // 两条轻辅助虚线，减轻空时段大片真空感
+            using (var gridPen = new Pen(DarkPalette.WithAlpha(DarkPalette.TextMuted, DarkPalette.Current.IsLight ? 52 : 34), 1f) { DashPattern = [3f, 4f] })
+            {
+                float gyMid = _plotRect.Bottom - _plotRect.Height * 0.5f;
+                float gyTop = _plotRect.Top + DarkPalette.Sf(4f, dpi);
+                g.DrawLine(gridPen, _plotRect.Left, gyMid, _plotRect.Right, gyMid);
+                g.DrawLine(gridPen, _plotRect.Left, gyTop, _plotRect.Right, gyTop);
             }
 
             // 基线
@@ -919,7 +938,7 @@ public sealed class HeatmapPageView : Panel
 
             if (hours is { Count: 24 } && maxVal > 0)
             {
-                // 活跃 3 小时黄金窗柔和底带，与右上角“活跃窗”文字 100% 图文同步
+                // 活跃 3 小时黄金窗柔和底带，顶部留 8px 呼吸空间防最高柱顶头
                 if (goldenStart >= 0)
                 {
                     var bandRect = new RectangleF(_plotRect.X + goldenStart * stepX, _plotRect.Top, stepX * 3f, _plotRect.Height);
@@ -927,11 +946,12 @@ public sealed class HeatmapPageView : Panel
                     DarkPalette.FillRoundedRect(g, bandBrush, bandRect, DarkPalette.Sf(5f, dpi));
                 }
 
+                float maxBarH = Math.Max(8f, _plotRect.Height - DarkPalette.Sf(10f, dpi));
                 for (int h = 0; h < 24; h++)
                 {
                     long val = hours[h].TotalTokens;
                     double ratio = (double)val / maxVal;
-                    float bh = val > 0 ? Math.Max(DarkPalette.Sf(4f, dpi), (float)(ratio * (_plotRect.Height - DarkPalette.Sf(4f, dpi)))) : DarkPalette.Sf(2.5f, dpi);
+                    float bh = val > 0 ? Math.Max(DarkPalette.Sf(4f, dpi), (float)(ratio * maxBarH)) : DarkPalette.Sf(2.5f, dpi);
                     float bx = _plotRect.X + h * stepX + gap * 0.5f;
                     var barRect = new RectangleF(bx, _plotRect.Bottom - bh, barW, bh);
 
@@ -1258,7 +1278,13 @@ public sealed class HeatmapPageView : Panel
             float thumbY = padY + (trackH - thumbH) * ((float)_scrollOffset / maxScroll);
             _thumbRect = new RectangleF(thumbX, thumbY, thumbW, thumbH);
 
-            Color color = _dragging ? DarkPalette.Accent : (_hovered ? DarkPalette.BorderHover : DarkPalette.WithAlpha(DarkPalette.TextMuted, 100));
+            Color color = _dragging
+                ? DarkPalette.Accent
+                : (_hovered
+                    ? DarkPalette.BorderHover
+                    : DarkPalette.Current.ShowHudCorners
+                        ? DarkPalette.WithAlpha(DarkPalette.Accent, 130)
+                        : DarkPalette.WithAlpha(DarkPalette.TextMuted, 110));
             using var brush = new SolidBrush(color);
             DarkPalette.FillRoundedRect(g, brush, _thumbRect, thumbW * 0.5f);
         }

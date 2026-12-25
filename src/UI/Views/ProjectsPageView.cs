@@ -21,6 +21,7 @@ public sealed class ProjectsPageView : Panel
     private readonly ProjectsGridSection _projectsSection;
     private readonly SessionsListCard _sessionsCard;
     private readonly ProjectsSlimScrollBar _scrollBar;
+    private readonly FloatingToastPopup _toastPopup;
 
     private TokenSnapshot? _snapshot;
     private TokenUnitMode _unitMode = TokenUnitMode.Chinese;
@@ -44,6 +45,7 @@ public sealed class ProjectsPageView : Panel
 
         _projectsSection = new ProjectsGridSection(sharedToolTip);
         _projectsSection.ProjectClicked += OnProjectCardClicked;
+        _projectsSection.WorkspaceCopyRequested += CopyWorkspacePath;
         _projectsSection.ExpandToggleClicked += () =>
         {
             _showAllProjects = !_showAllProjects;
@@ -53,11 +55,57 @@ public sealed class ProjectsPageView : Panel
 
         _sessionsCard = new SessionsListCard(sharedToolTip);
         _sessionsCard.ClearFilterClicked += ClearProjectFilter;
+        _sessionsCard.WorkspaceCopyRequested += CopyWorkspacePath;
+        _sessionsCard.ExpandToggleClicked += () => LayoutSections();
 
         _scrollBar = new ProjectsSlimScrollBar { Visible = false };
         _scrollBar.ScrollChanged += SetScrollOffset;
+        _toastPopup = new FloatingToastPopup();
 
         Controls.AddRange([_scrollBar, _projectsSection, _sessionsCard]);
+    }
+
+    public void HideToast()
+    {
+        _toastPopup.HideImmediate();
+    }
+
+    private void CopyWorkspacePath(string workspacePath)
+    {
+        if (string.IsNullOrWhiteSpace(workspacePath))
+        {
+            _toastPopup.Show(this, "该条目未关联本地工作区目录", isWarning: true);
+            return;
+        }
+
+        try
+        {
+            Clipboard.SetText(workspacePath);
+            _toastPopup.Show(this, $"已复制工作区路径：{CollectorIndexCache.ExtractProjectName(workspacePath)}", isWarning: false);
+        }
+        catch
+        {
+            _toastPopup.Show(this, "剪贴板暂时被占用，请重试", isWarning: true);
+        }
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (!Visible)
+        {
+            _toastPopup.HideImmediate();
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _toastPopup.Dispose();
+        }
+
+        base.Dispose(disposing);
     }
 
     protected override CreateParams CreateParams
@@ -112,6 +160,7 @@ public sealed class ProjectsPageView : Panel
         _projectsSection.Invalidate();
         _sessionsCard.Invalidate();
         _scrollBar.Invalidate();
+        _toastPopup.RefreshTheme();
         Invalidate(true);
     }
 
@@ -317,6 +366,7 @@ public sealed class ProjectsPageView : Panel
         private string _lastToolTipKey = string.Empty;
 
         public event Action<ProjectSummary>? ProjectClicked;
+        public event Action<string>? WorkspaceCopyRequested;
         public event Action? ExpandToggleClicked;
 
         public ProjectsGridSection(ThemedToolTip sharedToolTip)
@@ -430,7 +480,7 @@ public sealed class ProjectsPageView : Panel
                         + $"累计消耗：{p.TotalTokens:N0} tokens（{p.Calls:N0} 次调用）\n"
                         + $"缓存命中率：{TokenAggregatorService.FormatPercent(p.CacheHitRate)} · 估算 {ModelPricingService.FormatUsd(p.EstimatedCostUsd)}\n"
                         + $"{split}\n"
-                        + "点击卡片可筛选下方对应工作区会话";
+                        + "点击卡片筛选下方会话 · 双击复制工作区路径";
                     _toolTip.SetToolTip(this, tip);
                 }
             }
@@ -450,6 +500,24 @@ public sealed class ProjectsPageView : Panel
                 _hoverToggleBtn = false;
                 Cursor = Cursors.Default;
                 Invalidate();
+            }
+        }
+
+        protected override void OnMouseDoubleClick(MouseEventArgs e)
+        {
+            base.OnMouseDoubleClick(e);
+            if (e.Button != MouseButtons.Left)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _cardHitBoxes.Count; i++)
+            {
+                if (_cardHitBoxes[i].Rect.Contains(e.Location))
+                {
+                    WorkspaceCopyRequested?.Invoke(_cardHitBoxes[i].Project.WorkspacePath);
+                    return;
+                }
             }
         }
 
@@ -750,20 +818,27 @@ public sealed class ProjectsPageView : Panel
 
     private sealed class SessionsListCard : Control
     {
+        private const int DefaultVisibleSessions = 30;
+
         private readonly ThemedToolTip _toolTip;
         private readonly List<(RectangleF Rect, SessionSummary Session)> _rowHitBoxes = [];
         private RectangleF _clearFilterRect = RectangleF.Empty;
+        private RectangleF _toggleSessionsBtnRect = RectangleF.Empty;
 
         private IReadOnlyList<SessionSummary> _filteredSessions = Array.Empty<SessionSummary>();
         private TokenUnitMode _unitMode = TokenUnitMode.Chinese;
         private ToolSource? _activeToolFilter;
         private string? _filterProjectLabel;
+        private bool _showAllSessions;
         private int _bloatedCount;
         private int _hoveredRow = -1;
         private bool _hoverClearFilter;
+        private bool _hoverToggleSessions;
         private string _lastToolTipId = string.Empty;
 
         public event Action? ClearFilterClicked;
+        public event Action<string>? WorkspaceCopyRequested;
+        public event Action? ExpandToggleClicked;
 
         public SessionsListCard(ThemedToolTip sharedToolTip)
         {
@@ -844,8 +919,12 @@ public sealed class ProjectsPageView : Panel
                 return headerH + DarkPalette.S(96f, dpi);
             }
 
+            int visibleCount = _showAllSessions
+                ? _filteredSessions.Count
+                : Math.Min(_filteredSessions.Count, DefaultVisibleSessions);
             int rowH = DarkPalette.S(narrow ? 98f : 68f, dpi);
-            return headerH + _filteredSessions.Count * rowH + DarkPalette.S(6f, dpi);
+            int toggleH = _filteredSessions.Count > DefaultVisibleSessions ? DarkPalette.S(42f, dpi) : 0;
+            return headerH + visibleCount * rowH + toggleH + DarkPalette.S(6f, dpi);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -853,6 +932,7 @@ public sealed class ProjectsPageView : Panel
             base.OnMouseMove(e);
 
             bool hitClear = !_clearFilterRect.IsEmpty && _clearFilterRect.Contains(e.Location);
+            bool hitToggle = !_toggleSessionsBtnRect.IsEmpty && _toggleSessionsBtnRect.Contains(e.Location);
             int hitRow = -1;
             for (int i = 0; i < _rowHitBoxes.Count; i++)
             {
@@ -863,12 +943,13 @@ public sealed class ProjectsPageView : Panel
                 }
             }
 
-            Cursor = hitClear ? Cursors.Hand : Cursors.Default;
+            Cursor = (hitClear || hitToggle || hitRow >= 0) ? Cursors.Hand : Cursors.Default;
 
-            if (hitRow != _hoveredRow || hitClear != _hoverClearFilter)
+            if (hitRow != _hoveredRow || hitClear != _hoverClearFilter || hitToggle != _hoverToggleSessions)
             {
                 _hoveredRow = hitRow;
                 _hoverClearFilter = hitClear;
+                _hoverToggleSessions = hitToggle;
                 Invalidate();
             }
 
@@ -889,7 +970,8 @@ public sealed class ProjectsPageView : Panel
                         + $"累计消耗：{s.TotalTokens:N0} tokens（{s.Calls:N0} 次调用 · 缓存 {TokenAggregatorService.FormatPercent(s.CacheHitRate)}）\n"
                         + $"最近上下文窗口：{ctxInfo}\n"
                         + $"估算费用：{ModelPricingService.FormatUsd(s.EstimatedCostUsd)}（缓存已省 {ModelPricingService.FormatUsd(s.CacheSavedUsd)}）\n"
-                        + $"最近活跃：{s.LastActivityAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+                        + $"最近活跃：{s.LastActivityAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n"
+                        + "双击会话行可复制工作区路径";
                     _toolTip.SetToolTip(this, tip);
                 }
             }
@@ -903,21 +985,51 @@ public sealed class ProjectsPageView : Panel
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (_hoveredRow != -1 || _hoverClearFilter)
+            if (_hoveredRow != -1 || _hoverClearFilter || _hoverToggleSessions)
             {
                 _hoveredRow = -1;
                 _hoverClearFilter = false;
+                _hoverToggleSessions = false;
                 Cursor = Cursors.Default;
                 Invalidate();
+            }
+        }
+
+        protected override void OnMouseDoubleClick(MouseEventArgs e)
+        {
+            base.OnMouseDoubleClick(e);
+            if (e.Button != MouseButtons.Left)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _rowHitBoxes.Count; i++)
+            {
+                if (_rowHitBoxes[i].Rect.Contains(e.Location))
+                {
+                    WorkspaceCopyRequested?.Invoke(_rowHitBoxes[i].Session.WorkspacePath);
+                    return;
+                }
             }
         }
 
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
-            if (e.Button == MouseButtons.Left && !_clearFilterRect.IsEmpty && _clearFilterRect.Contains(e.Location))
+            if (e.Button == MouseButtons.Left)
             {
-                ClearFilterClicked?.Invoke();
+                if (!_clearFilterRect.IsEmpty && _clearFilterRect.Contains(e.Location))
+                {
+                    ClearFilterClicked?.Invoke();
+                    return;
+                }
+
+                if (!_toggleSessionsBtnRect.IsEmpty && _toggleSessionsBtnRect.Contains(e.Location))
+                {
+                    _showAllSessions = !_showAllSessions;
+                    ExpandToggleClicked?.Invoke();
+                    Invalidate();
+                }
             }
         }
 
@@ -934,6 +1046,7 @@ public sealed class ProjectsPageView : Panel
 
             _rowHitBoxes.Clear();
             _clearFilterRect = RectangleF.Empty;
+            _toggleSessionsBtnRect = RectangleF.Empty;
 
             var cardRect = new RectangleF(0.5f, 0.5f, w - 1f, h - 1f);
             DarkPalette.PaintBentoCard(g, cardRect, dpi);
@@ -1052,8 +1165,11 @@ public sealed class ProjectsPageView : Panel
             float rowH = DarkPalette.Sf(narrow ? 98f : 68f, dpi);
             DateTimeOffset nowLocal = DateTimeOffset.Now;
             RectangleF visibleBounds = ScrollPerformanceHelper.GetVisibleLocalBounds(this, e.ClipRectangle);
+            int visibleCount = _showAllSessions
+                ? _filteredSessions.Count
+                : Math.Min(_filteredSessions.Count, DefaultVisibleSessions);
 
-            for (int i = 0; i < _filteredSessions.Count; i++)
+            for (int i = 0; i < visibleCount; i++)
             {
                 float ry = headerH + i * rowH;
                 var rowRect = new RectangleF(1f, ry, w - 2f, rowH);
@@ -1085,6 +1201,31 @@ public sealed class ProjectsPageView : Panel
                 {
                     PaintSessionRowWide(g, rowRect, sess, padX, nowLocal, dpi);
                 }
+            }
+
+            if (_filteredSessions.Count > DefaultVisibleSessions)
+            {
+                float btnAreaTop = headerH + visibleCount * rowH;
+                using var sep = new Pen(DarkPalette.BorderSubtle, 1f);
+                g.DrawLine(sep, padX, btnAreaTop, w - padX, btnAreaTop);
+
+                string btnText = _showAllSessions
+                    ? $"收起其余 {_filteredSessions.Count - DefaultVisibleSessions} 个会话"
+                    : $"展开全部 {_filteredSessions.Count} 个会话";
+                using var btnFont = DarkPalette.CreateUiPixelFont(10.8f, dpi, FontStyle.Regular);
+                float tw = g.MeasureString(btnText, btnFont, 320, StringFormat.GenericTypographic).Width;
+                float btnW = tw + DarkPalette.Sf(24f, dpi);
+                float btnH = DarkPalette.Sf(26f, dpi);
+                _toggleSessionsBtnRect = new RectangleF((w - btnW) * 0.5f, btnAreaTop + DarkPalette.Sf(8f, dpi), btnW, btnH);
+
+                using var bg = new SolidBrush(_hoverToggleSessions ? DarkPalette.SubtleHover : DarkPalette.SubtleBg);
+                using var pen = new Pen(_hoverToggleSessions ? DarkPalette.BorderHover : DarkPalette.Border, 1f);
+                using var txt = new SolidBrush(_hoverToggleSessions ? DarkPalette.TextPrimary : DarkPalette.TextSecondary);
+                using var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                float r = DarkPalette.Sf(DarkPalette.ControlRadius, dpi);
+                DarkPalette.FillRoundedRect(g, bg, _toggleSessionsBtnRect, r);
+                DarkPalette.DrawRoundedRect(g, pen, _toggleSessionsBtnRect, r);
+                g.DrawString(btnText, btnFont, txt, _toggleSessionsBtnRect, sfC);
             }
 
             g.Restore(clipState);
@@ -1536,7 +1677,9 @@ public sealed class ProjectsPageView : Panel
                 ? DarkPalette.Accent
                 : _hovered
                     ? DarkPalette.WithAlpha(DarkPalette.TextSecondary, 175)
-                    : DarkPalette.WithAlpha(DarkPalette.TextMuted, 115);
+                    : DarkPalette.Current.ShowHudCorners
+                        ? DarkPalette.WithAlpha(DarkPalette.Accent, 130)
+                        : DarkPalette.WithAlpha(DarkPalette.TextMuted, 115);
             using var brush = new SolidBrush(col);
             DarkPalette.FillRoundedRect(e.Graphics, brush, thumb, thumb.Width * 0.5f);
         }

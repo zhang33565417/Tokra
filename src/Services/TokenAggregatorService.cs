@@ -28,6 +28,7 @@ public sealed class TokenAggregatorService
     private readonly AntigravityCollector _antigravityCollector;
     private readonly CodexCollector _codexCollector;
     private readonly DshMagpieCollector _dshMagpieCollector;
+    private readonly CollectorIndexCache? _indexCache;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
     private volatile CachedDataset _dataset;
@@ -47,6 +48,7 @@ public sealed class TokenAggregatorService
     public TokenAggregatorService(DataSourcePaths paths, CollectorIndexCache? indexCache)
     {
         var effectivePaths = paths ?? DataSourcePaths.CreateDefault();
+        _indexCache = indexCache;
         _antigravityCollector = new AntigravityCollector(
             effectivePaths.AntigravityConversationsDir,
             indexCache,
@@ -58,7 +60,8 @@ public sealed class TokenAggregatorService
             effectivePaths.CodexSessionIndexPath);
         _dshMagpieCollector = new DshMagpieCollector(
             effectivePaths.DshLedgerPath,
-            effectivePaths.MagpieUsagePath);
+            effectivePaths.MagpieUsagePath,
+            indexCache);
 
         _dataset = new CachedDataset(
             Events: Array.Empty<UsageEvent>(),
@@ -137,12 +140,18 @@ public sealed class TokenAggregatorService
                 _antigravityCollector.LastRunHadHeavyParse ||
                 _codexCollector.LastRunHadHeavyParse ||
                 _dshMagpieCollector.LastRunHadHeavyParse;
+            _indexCache?.Flush(forceImmediate: false);
             return BuildSnapshot(newDataset, range, toolFilter, nowOverride: null);
         }
         finally
         {
             _refreshLock.Release();
         }
+    }
+
+    public void FlushIndexCache()
+    {
+        _indexCache?.Flush(forceImmediate: true);
     }
 
     public TokenSnapshot QueryCached(TimeRangePreset range)
@@ -270,6 +279,8 @@ public sealed class TokenAggregatorService
         long unknownHourTokens = 0;
 
         DateTimeOffset? globalLastActivity = null;
+        ToolSource? globalLastActivityTool = null;
+        string? globalLastActivityModel = null;
         long rolling5hTotal = 0;
         long rolling5hAgy = 0;
         long rolling5hCodex = 0;
@@ -299,15 +310,17 @@ public sealed class TokenAggregatorService
             string modelName = ModelPricingService.NormalizeModelName(ev.Tool, ev.ModelName);
             var modelKey = new ModelKey(ev.Tool, modelName);
 
+            var evCost = ModelPricingService.Estimate(modelName, ev.Provider, uncached, cacheRead, cacheWrite, output);
+
             // 全历史最省钱模型统计
             if (!allTimeModelAccum.TryGetValue(modelKey, out var allM))
             {
                 allM = new Accumulator(modelName, ev.Provider);
                 allTimeModelAccum[modelKey] = allM;
             }
-            allM.Add(calls, uncached, cacheRead, cacheWrite, output, reasoning, ev.Provider);
+            allM.Add(calls, uncached, cacheRead, cacheWrite, output, reasoning, ev.Provider, evCost);
 
-            // 追踪最近一次真实活跃时间（优先使用毫秒级 LastEventTimestamp）
+            // 追踪最近一次真实活跃时间（优先使用毫秒级 LastEventTimestamp），并同步记录工具与模型供 HUD 准确展示
             DateTimeOffset? candidateActivity = ev.LastEventTimestamp?.ToLocalTime()
                 ?? (ev.HasHourPrecision ? evLocal : null);
             if (candidateActivity.HasValue && candidateActivity.Value <= nowLocal.AddMinutes(5))
@@ -315,6 +328,8 @@ public sealed class TokenAggregatorService
                 if (!globalLastActivity.HasValue || candidateActivity.Value > globalLastActivity.Value)
                 {
                     globalLastActivity = candidateActivity.Value;
+                    globalLastActivityTool = ev.Tool;
+                    globalLastActivityModel = modelName;
                 }
 
                 var prevToolAct = toolLastActivity[ev.Tool];
@@ -349,8 +364,6 @@ public sealed class TokenAggregatorService
                 }
             }
 
-            var evCost = ModelPricingService.Estimate(modelName, ev.Provider, uncached, cacheRead, cacheWrite, output);
-
             // 364 天热力图日桶（全历史窗口）
             if (evDate >= minHeatmapDate && evDate <= localToday)
             {
@@ -381,14 +394,14 @@ public sealed class TokenAggregatorService
             totalOutput += output;
             totalReasoning += reasoning;
 
-            toolAccum[ev.Tool].Add(calls, uncached, cacheRead, cacheWrite, output, reasoning, ev.Provider);
+            toolAccum[ev.Tool].Add(calls, uncached, cacheRead, cacheWrite, output, reasoning, ev.Provider, evCost);
 
             if (!modelAccum.TryGetValue(modelKey, out var mAcc))
             {
                 mAcc = new Accumulator(modelName, ev.Provider);
                 modelAccum[modelKey] = mAcc;
             }
-            mAcc.Add(calls, uncached, cacheRead, cacheWrite, output, reasoning, ev.Provider);
+            mAcc.Add(calls, uncached, cacheRead, cacheWrite, output, reasoning, ev.Provider, evCost);
 
             // 选中范围内的 24 小时桶
             if (ev.HasHourPrecision)
@@ -428,18 +441,11 @@ public sealed class TokenAggregatorService
             var tool = kvp.Key.Tool;
             var acc = kvp.Value;
             string providerHint = acc.ResolveProviderHint();
-            var est = ModelPricingService.Estimate(
-                acc.DisplayName,
-                providerHint,
-                acc.UncachedInputTokens,
-                acc.CacheReadTokens,
-                acc.CacheWriteTokens,
-                acc.OutputTokens);
 
-            totalEstCost += est.EstimatedCostUsd;
-            totalCacheSaved += est.CacheSavedUsd;
-            toolEstCost[tool] += est.EstimatedCostUsd;
-            toolCacheSaved[tool] += est.CacheSavedUsd;
+            totalEstCost += acc.EstimatedCostUsd;
+            totalCacheSaved += acc.CacheSavedUsd;
+            toolEstCost[tool] += acc.EstimatedCostUsd;
+            toolCacheSaved[tool] += acc.CacheSavedUsd;
 
             byModel.Add(new ModelUsageRow(
                 Tool: tool,
@@ -452,9 +458,9 @@ public sealed class TokenAggregatorService
                 CacheWriteTokens: acc.CacheWriteTokens,
                 OutputTokens: acc.OutputTokens,
                 ReasoningTokens: acc.ReasoningTokens,
-                EstimatedCostUsd: est.EstimatedCostUsd,
-                CacheSavedUsd: est.CacheSavedUsd,
-                IsFreeModel: est.IsFreeModel));
+                EstimatedCostUsd: acc.EstimatedCostUsd,
+                CacheSavedUsd: acc.CacheSavedUsd,
+                IsFreeModel: acc.IsAllFree));
         }
 
         byModel.Sort(static (a, b) =>
@@ -525,21 +531,14 @@ public sealed class TokenAggregatorService
         foreach (var kvp in allTimeModelAccum)
         {
             var acc = kvp.Value;
-            var est = ModelPricingService.Estimate(
-                acc.DisplayName,
-                acc.ResolveProviderHint(),
-                acc.UncachedInputTokens,
-                acc.CacheReadTokens,
-                acc.CacheWriteTokens,
-                acc.OutputTokens);
             long totalIn = acc.UncachedInputTokens + acc.CacheReadTokens + acc.CacheWriteTokens;
             if (savingByModelName.TryGetValue(acc.DisplayName, out var prev))
             {
-                savingByModelName[acc.DisplayName] = (prev.Saved + est.CacheSavedUsd, prev.CacheRead + acc.CacheReadTokens, prev.TotalInput + totalIn);
+                savingByModelName[acc.DisplayName] = (prev.Saved + acc.CacheSavedUsd, prev.CacheRead + acc.CacheReadTokens, prev.TotalInput + totalIn);
             }
             else
             {
-                savingByModelName[acc.DisplayName] = (est.CacheSavedUsd, acc.CacheReadTokens, totalIn);
+                savingByModelName[acc.DisplayName] = (acc.CacheSavedUsd, acc.CacheReadTokens, totalIn);
             }
         }
         foreach (var kv in savingByModelName)
@@ -611,7 +610,9 @@ public sealed class TokenAggregatorService
             TopSavingModelCacheRate: topSavingRate,
             Projects: projects,
             RecentSessions: recentSessions,
-            BloatedSessionCount: bloatedSessionCount);
+            BloatedSessionCount: bloatedSessionCount,
+            LastActivityTool: globalLastActivityTool,
+            LastActivityModelName: globalLastActivityModel);
 
         return new TokenSnapshot(
             Range: range,
@@ -1005,10 +1006,11 @@ public sealed class TokenAggregatorService
             return b.TotalTokens.CompareTo(a.TotalTokens);
         });
 
-        const int maxDisplaySessions = 30;
-        if (sessionList.Count > maxDisplaySessions)
+        // 保留足够多的会话供点击历史项目卡片准确联动筛选，默认列表展示条数由 UI 层折叠控制
+        const int maxTrackedSessions = 500;
+        if (sessionList.Count > maxTrackedSessions)
         {
-            sessionList.RemoveRange(maxDisplaySessions, sessionList.Count - maxDisplaySessions);
+            sessionList.RemoveRange(maxTrackedSessions, sessionList.Count - maxTrackedSessions);
         }
 
         bloatedSessionCount = 0;
@@ -1194,10 +1196,15 @@ public sealed class TokenAggregatorService
         public long CacheWriteTokens { get; private set; }
         public long OutputTokens { get; private set; }
         public long ReasoningTokens { get; private set; }
+        public double EstimatedCostUsd { get; private set; }
+        public double CacheSavedUsd { get; private set; }
+        public bool IsAllFree => _hasAnyCostSample && _allFree;
         public long TotalTokens => UncachedInputTokens + CacheReadTokens + CacheWriteTokens + OutputTokens;
 
         private string _primaryProvider;
         private Dictionary<string, long>? _providerWeights;
+        private bool _hasAnyCostSample;
+        private bool _allFree = true;
 
         public Accumulator(string displayName, string initialProvider)
         {
@@ -1212,7 +1219,8 @@ public sealed class TokenAggregatorService
             long cacheWrite,
             long output,
             long reasoning,
-            string? provider)
+            string? provider,
+            ModelPricingService.CostEstimate costEstimate)
         {
             Calls += calls;
             UncachedInputTokens += uncached;
@@ -1220,6 +1228,13 @@ public sealed class TokenAggregatorService
             CacheWriteTokens += cacheWrite;
             OutputTokens += output;
             ReasoningTokens += reasoning;
+            EstimatedCostUsd += costEstimate.EstimatedCostUsd;
+            CacheSavedUsd += costEstimate.CacheSavedUsd;
+            _hasAnyCostSample = true;
+            if (!costEstimate.IsFreeModel)
+            {
+                _allFree = false;
+            }
 
             if (!string.IsNullOrWhiteSpace(provider))
             {

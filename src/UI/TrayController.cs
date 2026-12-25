@@ -25,6 +25,8 @@ public sealed class TrayController : IDisposable
     private const int NotifyIconTextLimit = 63;
 
     private readonly Icon _appIcon;
+    private readonly Font _menuFont;
+    private readonly Font _boldItemFont;
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _toggleDashboardItem;
@@ -66,13 +68,15 @@ public sealed class TrayController : IDisposable
     public TrayController(TrayMenuState initialState)
     {
         _appIcon = AppIconFactory.CreateTrayIcon();
+        _menuFont = DarkPalette.CreateControlFont(9f);
+        _boldItemFont = DarkPalette.CreateControlFont(9f, FontStyle.Bold);
 
         _menu = new ContextMenuStrip
         {
             Renderer = new DarkToolStripRenderer(),
             BackColor = DarkPalette.Surface,
             ForeColor = DarkPalette.TextPrimary,
-            Font = DarkPalette.CreateControlFont(9f),
+            Font = _menuFont,
             ShowImageMargin = true,
             ShowCheckMargin = false,
             Padding = new Padding(2, 4, 2, 4)
@@ -80,7 +84,7 @@ public sealed class TrayController : IDisposable
 
         _toggleDashboardItem = new ToolStripMenuItem("打开主统计窗口")
         {
-            Font = DarkPalette.CreateControlFont(9f, FontStyle.Bold)
+            Font = _boldItemFont
         };
         _toggleDashboardItem.Click += (_, _) => ToggleDashboardRequested?.Invoke();
 
@@ -199,7 +203,6 @@ public sealed class TrayController : IDisposable
         };
 
         _notifyIcon.MouseClick += OnNotifyIconMouseClick;
-        _notifyIcon.MouseDoubleClick += OnNotifyIconMouseDoubleClick;
 
         SyncMenuState(initialState);
     }
@@ -282,16 +285,6 @@ public sealed class TrayController : IDisposable
         ShowDashboardRequested?.Invoke();
     }
 
-    private void OnNotifyIconMouseDoubleClick(object? sender, MouseEventArgs e)
-    {
-        if (e.Button != MouseButtons.Left)
-        {
-            return;
-        }
-
-        ShowDashboardRequested?.Invoke();
-    }
-
     private static string TruncateNotifyText(string text)
     {
         if (text.Length <= NotifyIconTextLimit)
@@ -312,7 +305,6 @@ public sealed class TrayController : IDisposable
         _disposed = true;
         _notifyIcon.Visible = false;
         _notifyIcon.MouseClick -= OnNotifyIconMouseClick;
-        _notifyIcon.MouseDoubleClick -= OnNotifyIconMouseDoubleClick;
         _notifyIcon.Dispose();
         foreach (var (_, _, swatch) in _skinItems)
         {
@@ -320,6 +312,8 @@ public sealed class TrayController : IDisposable
         }
         _skinItems.Clear();
         _menu.Dispose();
+        _menuFont.Dispose();
+        _boldItemFont.Dispose();
         _appIcon.Dispose();
     }
 }

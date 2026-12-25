@@ -25,6 +25,8 @@ public sealed class OverviewPageView : Panel
     private double _wheelRemainder;
     private bool _layoutSuspended;
 
+    public event Action? BudgetEditRequested;
+
     public OverviewPageView(ThemedToolTip sharedToolTip)
     {
         DoubleBuffered = true;
@@ -37,7 +39,8 @@ public sealed class OverviewPageView : Panel
 
         _kpiStrip = new OverviewKpiStrip(sharedToolTip);
         _chartsRow = new OverviewChartsRow(sharedToolTip);
-        _modelTableCard = new ModelBreakdownCard();
+        _chartsRow.BudgetEditRequested += () => BudgetEditRequested?.Invoke();
+        _modelTableCard = new ModelBreakdownCard(sharedToolTip);
         _modelTableCard.PreferredHeightChanged += () => LayoutSections();
 
         _scrollBar = new SlimPageScrollBar
@@ -326,7 +329,9 @@ public sealed class OverviewPageView : Panel
                 ? DarkPalette.Accent
                 : _hovered
                     ? DarkPalette.BorderHover
-                    : DarkPalette.WithAlpha(DarkPalette.TextMuted, DarkPalette.Current.IsLight ? 115 : 95);
+                    : DarkPalette.Current.ShowHudCorners
+                        ? DarkPalette.WithAlpha(DarkPalette.Accent, 130)
+                        : DarkPalette.WithAlpha(DarkPalette.TextMuted, DarkPalette.Current.IsLight ? 125 : 105);
 
             using var brush = new SolidBrush(color);
             DarkPalette.FillRoundedRect(g, brush, _thumbRect, thumbW * 0.5f);

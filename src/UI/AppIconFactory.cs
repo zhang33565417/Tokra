@@ -324,10 +324,17 @@ public static class AppIconFactory
             if (stream is not null)
             {
                 using var decoded = new Bitmap(stream);
-                _cachedLogoPng = new Bitmap(decoded.Width, decoded.Height, PixelFormat.Format32bppArgb);
+                // 预缩放至 128px 缓存，降低常驻非托管位图占用同时对 28-56px 顶栏图标保持 2x+ 超采样清晰度
+                int targetDim = Math.Min(128, Math.Max(decoded.Width, decoded.Height));
+                int w = Math.Max(1, (int)Math.Round(decoded.Width * (targetDim / (double)Math.Max(1, Math.Max(decoded.Width, decoded.Height)))));
+                int h = Math.Max(1, (int)Math.Round(decoded.Height * (targetDim / (double)Math.Max(1, Math.Max(decoded.Width, decoded.Height)))));
+                _cachedLogoPng = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
                 using var g = Graphics.FromImage(_cachedLogoPng);
                 g.Clear(Color.Transparent);
-                g.DrawImage(decoded, 0, 0, decoded.Width, decoded.Height);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(decoded, 0, 0, w, h);
             }
         }
         catch

@@ -37,6 +37,8 @@ internal static class Program
             ("11. ModelNormalization_AntigravityGemini4AndDshSgMerge", TestModelNormalizationMergeAsync),
             ("12. HudSettings_RoundTripPinModeCompatibilityAndClamp", TestHudSettingsPersistenceAsync),
             ("13. HudLayoutMath_SnapExpandStripFullscreenOpacityAndTtlColors", TestHudLayoutMathAsync),
+            ("14. AuditFixes_MagpieCacheNoFalseHeavyParseAndDshHudActivity", TestAuditMagpieCacheAndDshActivityAsync),
+            ("15. AuditFixes_AgyPrimaryContextAndOver30SessionsTracking", TestAuditAgyContextAndSessionsTrackingAsync),
         };
 
         foreach (var (name, action) in tests)
@@ -1463,6 +1465,166 @@ internal static class Program
         AssertEqual(gray, HudLayoutMath.ComputeCacheTtlBarColor(0.0, green, yellow, gray), "TTL 0% == gray");
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 回归验证审核修复项：
+    /// 1) DshMagpieCollector 接入 v3 持久化索引：温启动零重扫、增量追加零误触 HeavyParse；
+    /// 2) 末尾半截无换行嵌套 JSON（以 '}' 截断且不含 dsh）不误推持久化偏移，补齐后完整计入；
+    /// 3) 当日有较早 Codex 会话 + 较晚 dsh 调用时，Analytics.LastActivityTool/Model 正确指向最新 dsh 调用；
+    /// 4) AppSettings 主窗口几何尺寸与位置持久化回环。
+    /// </summary>
+    private static async Task TestAuditMagpieCacheAndDshActivityAsync()
+    {
+        using var dir = new TempDirectory();
+        var codexDir = dir.CreateSubDir("codex-hud");
+        var magpiePath = Path.Combine(dir.Root, "magpie-cache.jsonl");
+        var cachePath = Path.Combine(dir.Root, "collector-index-v3.json");
+        var settingsPath = Path.Combine(dir.Root, "dash-settings.json");
+
+        var now = DateTimeOffset.Now;
+        var earlierCodex = now.AddMinutes(-20);
+        var newerDsh = now.AddMinutes(-1);
+
+        // 1) 较早的 Codex 会话
+        await File.WriteAllLinesAsync(
+            Path.Combine(codexDir, "rollout-earlier.jsonl"),
+            new[]
+            {
+                JsonSerializer.Serialize(new { timestamp = earlierCodex.ToString("O", CultureInfo.InvariantCulture), type = "turn_context", payload = new { model = "gpt-5.4", cwd = @"D:\Projects\Alpha" } }),
+                BuildCodexTokenCountLine(earlierCodex.ToString("O", CultureInfo.InvariantCulture), 20_000, 15_000, 0, 1_000, 200, 20_000, 15_000, 0, 1_000, 200)
+            },
+            Encoding.UTF8);
+
+        // 2) 较晚的 dsh 调用 + 末尾一条停在嵌套对象 '}' 的未写完半截 JSON
+        string dshLine1 = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["t"] = newerDsh.ToString("O", CultureInfo.InvariantCulture),
+            ["agent"] = "dsh",
+            ["provider"] = "workbuddy-ai",
+            ["served"] = "deepseek-v4.1-flash-free",
+            ["in"] = 10_000,
+            ["cache_read"] = 90_000,
+            ["cache_write"] = 0,
+            ["out"] = 2_000,
+            ["reasoning"] = 400
+        });
+        string partialPrefix = "{\"t\":\"" + newerDsh.AddSeconds(5).ToString("O", CultureInfo.InvariantCulture) + "\",\"meta\":{}";
+        await File.WriteAllTextAsync(magpiePath, dshLine1 + "\n" + partialPrefix, Encoding.UTF8);
+
+        var paths = dir.CreatePaths(codexSessionsDir: codexDir, magpieUsagePath: magpiePath);
+
+        // 冷启动写索引（含 MagpieState），单文件小增量不应触发 HeavyParse
+        using (var cache1 = new CollectorIndexCache(cachePath))
+        {
+            var svc1 = new TokenAggregatorService(paths, cache1);
+            var snap1 = await svc1.RefreshAsync(TimeRangePreset.Today);
+            AssertTrue(!svc1.LastRefreshHadHeavyParse, "Small single-file refresh must not trigger HeavyParse GC thrash");
+            AssertEqual(ToolSource.Dsh, snap1.Analytics!.LastActivityTool, "Latest tool should track newer dsh call over older Codex session");
+            AssertEqual("deepseek-v4.1-flash", snap1.Analytics.LastActivityModelName, "Latest model tracks normalized dsh model");
+            AssertTrue(snap1.ByModel.Single(m => m.Tool == ToolSource.Dsh).EstimatedCostUsd > 0.0, "deepseek-v4.1-flash-free remains priced by equivalent API rate");
+        }
+
+        // 温启动从 v3 索引恢复 MagpieState，再补全之前截断的半截行后半段（带 agent=dsh 与换行）
+        string partialSuffix = ",\"agent\":\"dsh\",\"provider\":\"openrouter\",\"served\":\"claude-sonnet-4-6\",\"in\":3000,\"cache_read\":7000,\"cache_write\":0,\"out\":500,\"reasoning\":0}\n";
+        await File.AppendAllTextAsync(magpiePath, partialSuffix, Encoding.UTF8);
+
+        using (var cache2 = new CollectorIndexCache(cachePath))
+        {
+            var svc2 = new TokenAggregatorService(paths, cache2);
+            var snap2 = await svc2.RefreshAsync(TimeRangePreset.Today);
+            AssertTrue(!svc2.LastRefreshHadHeavyParse, "Incremental small Magpie append must not trigger HeavyParse");
+            var dshTool = AssertSingle(snap2.ByTool.Where(t => t.Tool == ToolSource.Dsh), "DSH after partial completion");
+            AssertEqual(2L, dshTool.Calls, "Partial trailing JSON recovered cleanly without loss");
+            AssertEqual(13_000L, dshTool.UncachedInputTokens, "Uncached tokens include recovered trailing call");
+            AssertEqual("claude-sonnet-4-6", snap2.Analytics!.LastActivityModelName, "Latest model updated to recovered dsh call");
+        }
+
+        // 4) 主窗口几何尺寸持久化验证
+        var store = new AppSettingsStore(settingsPath);
+        store.Save(new AppSettings
+        {
+            DashboardX = 120,
+            DashboardY = 80,
+            DashboardWidth = 1360,
+            DashboardHeight = 860,
+            DashboardMaximized = true
+        });
+        var loaded = new AppSettingsStore(settingsPath).Load();
+        AssertEqual((int?)120, loaded.DashboardX, "DashboardX roundtrip");
+        AssertEqual((int?)80, loaded.DashboardY, "DashboardY roundtrip");
+        AssertEqual((int?)1360, loaded.DashboardWidth, "DashboardWidth roundtrip");
+        AssertEqual((int?)860, loaded.DashboardHeight, "DashboardHeight roundtrip");
+        AssertEqual(true, loaded.DashboardMaximized, "DashboardMaximized roundtrip");
+    }
+
+    /// <summary>
+    /// 回归验证：
+    /// 1) Antigravity 会话主力模型上下文（750k）不被结尾轻量小模型调用（2k）冲掉，仍能准确触发膨胀告警；
+    /// 2) 超过 35 个会话时不被 30 条硬截断，确保点击早期项目卡片仍可筛选到对应会话。
+    /// </summary>
+    private static async Task TestAuditAgyContextAndSessionsTrackingAsync()
+    {
+        using var dir = new TempDirectory();
+        var agyDir = dir.CreateSubDir("agy-ctx");
+        var codexDir = dir.CreateSubDir("codex-many");
+        var now = DateTimeOffset.Now;
+
+        // 1) Antigravity：先主力模型 750k 上下文，再尾部 1 次轻量辅助模型 2k 上下文
+        var stepMain = ProtoBuilder.Message(
+            ProtoBuilder.Bytes(1, ProtoBuilder.Varint(1, now.AddMinutes(-2).ToUnixTimeSeconds())),
+            ProtoBuilder.Bytes(9, ProtoBuilder.String(7, "resp-main-750k")));
+        var stepLite = ProtoBuilder.Message(
+            ProtoBuilder.Bytes(1, ProtoBuilder.Varint(1, now.AddMinutes(-1).ToUnixTimeSeconds())),
+            ProtoBuilder.Bytes(9, ProtoBuilder.String(7, "resp-lite-2k")));
+
+        var genMain = ProtoBuilder.Message(
+            ProtoBuilder.Bytes(1, ProtoBuilder.Message(
+                ProtoBuilder.Bytes(4, ProtoBuilder.Message(
+                    ProtoBuilder.Varint(2, 50_000),
+                    ProtoBuilder.Varint(3, 3_000),
+                    ProtoBuilder.Varint(5, 700_000),
+                    ProtoBuilder.String(7, "resp-main-750k"))),
+                ProtoBuilder.String(21, "Gemini Neon (XHigh)"))));
+        var genLite = ProtoBuilder.Message(
+            ProtoBuilder.Bytes(1, ProtoBuilder.Message(
+                ProtoBuilder.Bytes(4, ProtoBuilder.Message(
+                    ProtoBuilder.Varint(2, 2_000),
+                    ProtoBuilder.Varint(3, 200),
+                    ProtoBuilder.Varint(5, 0),
+                    ProtoBuilder.String(7, "resp-lite-2k"))),
+                ProtoBuilder.String(21, "Gemini Helium (Low)"))));
+
+        SqliteTestDb.CreateAntigravityDb(
+            Path.Combine(agyDir, "conv-primary-ctx.db"),
+            new[] { (0, 1, stepMain), (1, 1, stepLite) },
+            new[] { (0, genMain), (1, genLite) });
+
+        // 2) 35 个 Codex 会话覆盖多个工作区，验证最早项目仍保留在 SessionList 供项目卡片点击筛选
+        for (int i = 0; i < 35; i++)
+        {
+            var ts = now.AddMinutes(-(i + 5)).ToString("O", CultureInfo.InvariantCulture);
+            string ws = i == 34 ? @"D:\Projects\LegacyRepo" : $@"D:\Projects\Repo{i % 5}";
+            var lines = new[]
+            {
+                JsonSerializer.Serialize(new { timestamp = ts, type = "session_meta", payload = new { id = $"sid-{i:D2}", cwd = ws } }),
+                JsonSerializer.Serialize(new { timestamp = ts, type = "turn_context", payload = new { model = "gpt-5.4", cwd = ws } }),
+                BuildCodexTokenCountLine(ts, 5_000, 4_000, 0, 300, 50, 5_000, 4_000, 0, 300, 50)
+            };
+            await File.WriteAllLinesAsync(Path.Combine(codexDir, $"rollout-{i:D2}.jsonl"), lines, Encoding.UTF8);
+        }
+
+        var svc = new TokenAggregatorService(dir.CreatePaths(antigravityDir: agyDir, codexSessionsDir: codexDir));
+        var snap = await svc.RefreshAsync(TimeRangePreset.AllTime);
+
+        var agySess = AssertSingle(snap.Analytics!.SessionList.Where(s => s.Tool == ToolSource.Antigravity), "AGY session");
+        AssertEqual(750_000L, agySess.LastContextTokens, "Primary model 750k context preserved over trailing 2k lite call");
+        AssertTrue(agySess.IsContextBloated, "750k / 1M (75%) still triggers bloat warning");
+
+        AssertEqual(36, snap.Analytics.SessionList.Count, "All 36 sessions tracked beyond old 30-item hard cap");
+        AssertTrue(
+            snap.Analytics.SessionList.Any(s => string.Equals(s.WorkspacePath, @"D:\Projects\LegacyRepo", StringComparison.OrdinalIgnoreCase)),
+            "Oldest project session remains filterable when clicking its project card");
     }
 
     private static DateTimeOffset GetLocalNoon(DateTime localDate)

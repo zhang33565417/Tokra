@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Tokra.Models;
@@ -107,6 +108,7 @@ public sealed class FloatingCapsuleForm : Form
     private bool _pulseAnimating;
     private long _pulseStartTick;
     private float _pulseStrength;
+    private Bitmap? _layeredSurface;
 
     public event Action? ShowDashboardRequested;
     public event Action<Point, HudDockEdge>? PositionCommitted;
@@ -185,7 +187,8 @@ public sealed class FloatingCapsuleForm : Form
         Size compactSize = GetCompactSize();
         _anchorCapsuleBounds = new Rectangle(Point.Empty, compactSize);
         Size = compactSize;
-        Opacity = _baseOpacity;
+        _currentOpacity = _baseOpacity;
+        _targetOpacity = _baseOpacity;
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -571,7 +574,7 @@ public sealed class FloatingCapsuleForm : Form
                 _ => GetCompactSize()
             };
 
-            var bmp = new Bitmap(renderSize.Width, renderSize.Height, PixelFormat.Format32bppArgb);
+            var bmp = new Bitmap(renderSize.Width, renderSize.Height, PixelFormat.Format32bppPArgb);
             using var g = Graphics.FromImage(bmp);
             g.Clear(Color.Transparent);
             PaintHudSurface(g, new Rectangle(0, 0, renderSize.Width, renderSize.Height));
@@ -598,6 +601,7 @@ public sealed class FloatingCapsuleForm : Form
         {
             _desktopGuard.Attach(_pinMode);
             UpdateGuardPollInterval();
+            PresentLayeredSurface();
         }
     }
 
@@ -609,7 +613,26 @@ public sealed class FloatingCapsuleForm : Form
 
         if (Visible && !_captureMode && !_hiddenByFullscreen)
         {
+            PresentLayeredSurface();
             _desktopGuard.ReapplyNow();
+        }
+    }
+
+    protected override void OnInvalidated(InvalidateEventArgs e)
+    {
+        base.OnInvalidated(e);
+        if (!_captureMode && IsHandleCreated && Visible)
+        {
+            PresentLayeredSurface();
+        }
+    }
+
+    protected override void OnLocationChanged(EventArgs e)
+    {
+        base.OnLocationChanged(e);
+        if (!_captureMode && IsHandleCreated && Visible)
+        {
+            PresentLayeredSurface();
         }
     }
 
@@ -631,6 +654,7 @@ public sealed class FloatingCapsuleForm : Form
         _visualMode = HudVisualMode.CompactCapsule;
         Bounds = _anchorCapsuleBounds;
         ApplyRoundedRegion();
+        ScheduleEdgeAutoHideIfNeeded();
         Invalidate();
     }
 
@@ -920,6 +944,8 @@ public sealed class FloatingCapsuleForm : Form
             _guardPollTimer.Stop();
             _guardPollTimer.Dispose();
             _desktopGuard.Dispose();
+            _layeredSurface?.Dispose();
+            _layeredSurface = null;
         }
 
         base.Dispose(disposing);
@@ -1117,10 +1143,10 @@ public sealed class FloatingCapsuleForm : Form
             }
         }
 
-        // 4. 全屏自动避让检测（每 ~450-500ms 测一次）
+        // 4. 全屏自动避让检测（每 ~440-480ms 测一次）
         if (_autoHideFullscreen && _userIntendedVisible)
         {
-            int divider = _guardPollTimer.Interval <= 100 ? 6 : 1;
+            int divider = _guardPollTimer.Interval <= 100 ? 6 : (_guardPollTimer.Interval <= 260 ? 2 : 1);
             _fullscreenPollCounter = (_fullscreenPollCounter + 1) % divider;
             if (_fullscreenPollCounter == 0)
             {
@@ -1149,6 +1175,9 @@ public sealed class FloatingCapsuleForm : Form
                 }
             }
         }
+
+        // 5. 根据光标距离动态升降轮询频率：靠近 HUD 时 70ms 高响应，远离时降频至 220ms 省电
+        UpdateGuardPollInterval();
     }
 
     private void OnAnimTick(object? sender, EventArgs e)
@@ -1199,7 +1228,7 @@ public sealed class FloatingCapsuleForm : Form
 
             if (IsHandleCreated && !_captureMode)
             {
-                Opacity = Math.Clamp(_currentOpacity, 0.20, 1.0);
+                needPaint = true;
             }
         }
 
@@ -1351,9 +1380,9 @@ public sealed class FloatingCapsuleForm : Form
         if (immediate || _captureMode)
         {
             _currentOpacity = _targetOpacity;
-            if (IsHandleCreated && !_captureMode)
+            if (IsHandleCreated && !_captureMode && Visible)
             {
-                Opacity = Math.Clamp(_currentOpacity, 0.20, 1.0);
+                PresentLayeredSurface();
             }
             return;
         }
@@ -1380,19 +1409,34 @@ public sealed class FloatingCapsuleForm : Form
             return;
         }
 
-        bool needFastPoll = (_clickThrough && _userIntendedVisible && !_hiddenByFullscreen)
+        bool needActiveWatch = (_clickThrough && _userIntendedVisible && !_hiddenByFullscreen)
             || (_visualMode == HudVisualMode.DockedStrip && Visible)
             || (_visualMode == HudVisualMode.ExpandedCard && Visible);
 
         bool needSlowPoll = _autoHideFullscreen && _userIntendedVisible;
 
-        if (!needFastPoll && !needSlowPoll)
+        if (!needActiveWatch && !needSlowPoll)
         {
             _guardPollTimer.Stop();
             return;
         }
 
-        int desiredInterval = needFastPoll ? 70 : 480;
+        int desiredInterval;
+        if (!needActiveWatch)
+        {
+            desiredInterval = 480;
+        }
+        else if (_visualMode == HudVisualMode.ExpandedCard || _isAltTemporaryInteractive)
+        {
+            desiredInterval = 70;
+        }
+        else
+        {
+            int proximity = DarkPalette.S(120f, DeviceDpi);
+            Rectangle nearRect = Rectangle.Inflate(Visible ? Bounds : _anchorCapsuleBounds, proximity, proximity);
+            desiredInterval = nearRect.Contains(Cursor.Position) ? 70 : 220;
+        }
+
         if (_guardPollTimer.Interval != desiredInterval)
         {
             _guardPollTimer.Interval = desiredInterval;
@@ -1411,13 +1455,15 @@ public sealed class FloatingCapsuleForm : Form
             CreateHandle();
         }
 
+        RefreshTargetOpacity(immediate: true);
+        PresentLayeredSurface();
         HudWindowNative.ShowWindow(Handle, HudWindowNative.SW_SHOWNOACTIVATE);
         if (!Visible)
         {
             Visible = true;
         }
 
-        RefreshTargetOpacity(immediate: true);
+        PresentLayeredSurface();
         if (!_captureMode)
         {
             _desktopGuard.ReapplyNow();
@@ -1478,29 +1524,77 @@ public sealed class FloatingCapsuleForm : Form
 
     private void ApplyRoundedRegion()
     {
-        Region? old = Region;
-        if (_visualMode == HudVisualMode.DockedStrip)
+        // 每像素 Alpha 分层窗口无需 1-bit Win32 Region 硬裁剪，彻底消除圆角阶梯锯齿
+        if (Region is not null)
         {
-            float r = Math.Min(Width, Height) * 0.5f;
-            using var stripPath = CreateStripPath(new RectangleF(0, 0, Width, Height), _dockEdge, r);
-            Region = new Region(stripPath);
-            old?.Dispose();
-            return;
-        }
-
-        if (DarkPalette.Current.ShowHudCorners)
-        {
+            Region old = Region;
             Region = null;
-            old?.Dispose();
+            old.Dispose();
+        }
+
+        if (!_captureMode && IsHandleCreated && Visible)
+        {
+            PresentLayeredSurface();
+        }
+    }
+
+    private void PresentLayeredSurface()
+    {
+        if (_captureMode || IsDisposed || !IsHandleCreated)
+        {
             return;
         }
 
-        float radius = _visualMode == HudVisualMode.CompactCapsule
-            ? Height * 0.5f
-            : DarkPalette.Sf(DarkPalette.CardRadius, DeviceDpi);
-        using var path = DarkPalette.CreateRoundedRect(new RectangleF(0, 0, Width, Height), radius);
-        Region = new Region(path);
-        old?.Dispose();
+        int w = Width;
+        int h = Height;
+        if (w <= 0 || h <= 0)
+        {
+            return;
+        }
+
+        if (_layeredSurface is null || _layeredSurface.Width != w || _layeredSurface.Height != h)
+        {
+            _layeredSurface?.Dispose();
+            _layeredSurface = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        }
+
+        using (var g = Graphics.FromImage(_layeredSurface))
+        {
+            g.Clear(Color.Transparent);
+            PaintHudSurface(g, new Rectangle(0, 0, w, h));
+        }
+
+        byte alpha = (byte)Math.Clamp((int)Math.Round(Math.Clamp(_currentOpacity, 0.20, 1.0) * 255.0), 1, 255);
+        IntPtr screenDc = GetDC(IntPtr.Zero);
+        IntPtr memDc = CreateCompatibleDC(screenDc);
+        IntPtr hBitmap = IntPtr.Zero;
+        IntPtr oldBitmap = IntPtr.Zero;
+
+        try
+        {
+            hBitmap = _layeredSurface.GetHbitmap(Color.FromArgb(0));
+            oldBitmap = SelectObject(memDc, hBitmap);
+
+            var size = new NativeSize(w, h);
+            var srcPt = new NativePoint(0, 0);
+            var dstPt = new NativePoint(Left, Top);
+            var blend = new BlendFunction
+            {
+                BlendOp = AC_SRC_OVER,
+                BlendFlags = 0,
+                SourceConstantAlpha = alpha,
+                AlphaFormat = AC_SRC_ALPHA
+            };
+
+            UpdateLayeredWindow(Handle, screenDc, ref dstPt, ref size, memDc, ref srcPt, 0, ref blend, ULW_ALPHA);
+        }
+        finally
+        {
+            if (oldBitmap != IntPtr.Zero) SelectObject(memDc, oldBitmap);
+            if (hBitmap != IntPtr.Zero) DeleteObject(hBitmap);
+            DeleteDC(memDc);
+            ReleaseDC(IntPtr.Zero, screenDc);
+        }
     }
 
     private double GetRemainingTtlSeconds()
@@ -1527,21 +1621,42 @@ public sealed class FloatingCapsuleForm : Form
             return null;
         }
 
-        if (snap.Analytics.SessionList.Count > 0)
+        DateTimeOffset? globalAct = snap.Analytics.LastActivityAt;
+        DateTimeOffset? sessionAct = snap.Analytics.SessionList.Count > 0
+            ? snap.Analytics.SessionList[0].LastActivityAt
+            : null;
+
+        if (globalAct.HasValue && sessionAct.HasValue)
         {
-            return snap.Analytics.SessionList[0].LastActivityAt;
+            return globalAct.Value >= sessionAct.Value ? globalAct : sessionAct;
         }
 
-        return snap.Analytics.LastActivityAt;
+        return globalAct ?? sessionAct;
     }
 
     private static (ToolSource Tool, string ModelName, bool IsActiveNow) ResolveActiveModel(TokenSnapshot? snap)
     {
-        if (snap?.Analytics?.SessionList is { Count: > 0 } sessions)
+        if (snap?.Analytics is { } a)
         {
-            SessionSummary latest = sessions[0];
-            string model = string.IsNullOrWhiteSpace(latest.ModelName) ? "未知模型" : latest.ModelName;
-            return (latest.Tool, model, latest.IsActiveNow);
+            SessionSummary? latestSession = a.SessionList.Count > 0 ? a.SessionList[0] : null;
+            DateTimeOffset? globalAct = a.LastActivityAt;
+            bool globalIsNewer = globalAct.HasValue
+                && a.LastActivityTool.HasValue
+                && !string.IsNullOrWhiteSpace(a.LastActivityModelName)
+                && (latestSession is null || globalAct.Value >= latestSession.LastActivityAt);
+
+            if (globalIsNewer)
+            {
+                double diffMin = (DateTimeOffset.Now - globalAct!.Value.ToLocalTime()).TotalMinutes;
+                bool activeNow = diffMin <= 5.0 && diffMin >= -5.0;
+                return (a.LastActivityTool!.Value, a.LastActivityModelName!, activeNow);
+            }
+
+            if (latestSession is not null)
+            {
+                string model = string.IsNullOrWhiteSpace(latestSession.ModelName) ? "未知模型" : latestSession.ModelName;
+                return (latestSession.Tool, model, latestSession.IsActiveNow);
+            }
         }
 
         if (snap?.ByModel is { Count: > 0 } models)
@@ -1558,6 +1673,8 @@ public sealed class FloatingCapsuleForm : Form
     private void PaintHudSurface(Graphics g, Rectangle bounds)
     {
         DarkPalette.ConfigureHighQuality(g);
+        // PArgb 透明位图上使用 AntiAliasGridFit，防止 ClearTypeGridFit 清零文字子像素 Alpha
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         if (bounds.Width <= 2 || bounds.Height <= 2)
         {
             return;
@@ -1572,22 +1689,26 @@ public sealed class FloatingCapsuleForm : Form
         int dpi = DeviceDpi;
         bool isCompactHeight = bounds.Height <= DarkPalette.S(CompactLogicalHeight + 16f, dpi);
         float radius = DarkPalette.Current.ShowHudCorners
-            ? 0f
+            ? DarkPalette.Sf(3f, dpi)
             : isCompactHeight
-                ? bounds.Height * 0.5f
+                ? (bounds.Height - 2f) * 0.5f
                 : DarkPalette.Sf(DarkPalette.CardRadius, dpi);
 
-        var cardRect = new RectangleF(bounds.X + 0.5f, bounds.Y + 0.5f, bounds.Width - 1f, bounds.Height - 1f);
+        // 内缩 1px 留出完整抗锯齿边缘，杜绝圆弧外沿被窗口边界截断出毛边
+        var cardRect = new RectangleF(bounds.X + 1f, bounds.Y + 1f, bounds.Width - 2f, bounds.Height - 2f);
 
-        // 1. 毛玻璃层次背景底色 + 细腻玻璃光泽描边
+        // 1. 毛玻璃层次背景底色 + 细腻玻璃光泽描边（浅色模式强化边界辨识度）
         Color bgFill = _isHovered ? DarkPalette.SurfaceElevated : DarkPalette.HudBg;
+        Color baseBorder = DarkPalette.Current.IsLight
+            ? DarkPalette.BorderApp
+            : DarkPalette.Border;
         Color borderColor = _isAltTemporaryInteractive
             ? DarkPalette.CyanAccent
             : _pulseStrength > 0.08f
-                ? HudLayoutMath.LerpColor(DarkPalette.Border, DarkPalette.LiveGreen, _pulseStrength * 0.75f)
+                ? HudLayoutMath.LerpColor(baseBorder, DarkPalette.LiveGreen, _pulseStrength * 0.75f)
                 : _isHovered
                     ? DarkPalette.BorderHover
-                    : DarkPalette.Border;
+                    : baseBorder;
 
         using (var bgBrush = new SolidBrush(bgFill))
         {
@@ -1632,7 +1753,8 @@ public sealed class FloatingCapsuleForm : Form
 
         if (DarkPalette.Current.ShowHudCorners)
         {
-            var hudRect = new RectangleF(bounds.X + 1.5f, bounds.Y + 1.5f, bounds.Width - 3f, bounds.Height - 3f);
+            float ttlBarClearance = Math.Max(2f, DarkPalette.Sf(2f, dpi)) + DarkPalette.Sf(3f, dpi);
+            var hudRect = new RectangleF(cardRect.X, cardRect.Y, cardRect.Width, Math.Max(8f, cardRect.Height - ttlBarClearance));
             DarkPalette.PaintHudCorners(g, hudRect, dpi);
         }
 
@@ -1778,30 +1900,31 @@ public sealed class FloatingCapsuleForm : Form
             FormatFlags = StringFormatFlags.NoWrap
         };
 
-        // 2. 右侧：缓存命中率（固定紧凑列宽，带色点标识）
+        // 2. 右侧：缓存命中率（动态测量紧凑贴合，消除标签与数值之间松散空白）
         string cacheText = hasInput ? TokenAggregatorService.FormatPercent(showCache) : "--";
         Color cacheCol = DarkPalette.GetCacheRateColor(showCache, hasInput);
 
-        float rightValW = DarkPalette.Sf(54f, dpi);
-        float cacheTagW = DarkPalette.Sf(26f, dpi);
-        float rightAreaX = rowRect.Right - padX - rightValW;
-
+        float valW;
         using (var cacheFont = DarkPalette.CreateMonoPixelFont(11.8f, dpi, FontStyle.Bold))
         using (var cacheBrush = new SolidBrush(cacheCol))
         {
-            g.DrawString(cacheText, cacheFont, cacheBrush, new RectangleF(rightAreaX, rowRect.Y, rightValW, rowRect.Height), sfR);
+            valW = Math.Max(DarkPalette.Sf(22f, dpi), g.MeasureString(cacheText, cacheFont, 120, StringFormat.GenericTypographic).Width + DarkPalette.Sf(2f, dpi));
+            g.DrawString(cacheText, cacheFont, cacheBrush, new RectangleF(rowRect.Right - padX - valW, rowRect.Y, valW, rowRect.Height), sfR);
         }
 
-        using (var lblFont = DarkPalette.CreateUiPixelFont(9.2f, dpi, FontStyle.Regular))
-        using (var mutBrush = new SolidBrush(DarkPalette.TextMuted))
+        float cacheTagGap = DarkPalette.Sf(4.5f, dpi);
+        float cacheTagW = DarkPalette.Sf(24f, dpi);
+        float cacheTagX = rowRect.Right - padX - valW - cacheTagGap - cacheTagW;
+        using (var lblFont = DarkPalette.CreateUiPixelFont(9.4f, dpi, FontStyle.Regular))
+        using (var mutBrush = new SolidBrush(DarkPalette.TextSecondary))
         {
-            g.DrawString("缓存", lblFont, mutBrush, new RectangleF(rightAreaX - cacheTagW, rowRect.Y + DarkPalette.Sf(0.4f, dpi), cacheTagW, rowRect.Height), sfR);
+            g.DrawString("缓存", lblFont, mutBrush, new RectangleF(cacheTagX, rowRect.Y + DarkPalette.Sf(0.4f, dpi), cacheTagW, rowRect.Height), sfR);
         }
 
-        // 中间极细分隔竖线
-        float sepX = rightAreaX - cacheTagW - DarkPalette.Sf(6f, dpi);
-        float sepHalfH = DarkPalette.Sf(5.5f, dpi);
-        using (var sepPen = new Pen(DarkPalette.WithAlpha(DarkPalette.BorderHover, 110), 1f))
+        // 中间清晰分隔竖线
+        float sepX = cacheTagX - DarkPalette.Sf(7.5f, dpi);
+        float sepHalfH = DarkPalette.Sf(5.8f, dpi);
+        using (var sepPen = new Pen(DarkPalette.WithAlpha(DarkPalette.TextMuted, DarkPalette.Current.IsLight ? 140 : 125), 1f))
         {
             g.DrawLine(sepPen, sepX, centerY - sepHalfH, sepX, centerY + sepHalfH);
         }
@@ -1897,7 +2020,9 @@ public sealed class FloatingCapsuleForm : Form
         }
 
         string statusText = isActiveNow || ttlRem > 0 ? "活跃" : "空闲";
-        Color statusCol = isActiveNow || ttlRem > 0 ? DarkPalette.LiveGreen : DarkPalette.TextMuted;
+        Color statusCol = isActiveNow || ttlRem > 0
+            ? (DarkPalette.Current.IsLight ? DarkPalette.CacheHigh : DarkPalette.LiveGreen)
+            : DarkPalette.TextMuted;
         float statusW = DarkPalette.Sf(30f, dpi);
         using (var stFont = DarkPalette.CreateUiPixelFont(9.2f, dpi, FontStyle.Regular))
         using (var stBrush = new SolidBrush(DarkPalette.WithAlpha(statusCol, alpha255)))
@@ -1935,12 +2060,32 @@ public sealed class FloatingCapsuleForm : Form
         string ttlShort = ttlRem > 0
             ? $"{(int)Math.Ceiling(ttlRem) / 60:D2}:{(int)Math.Ceiling(ttlRem) % 60:D2}"
             : "已冷";
-        string savedAndTtl = $"省 {ModelPricingService.FormatUsd(savedUsd)} · {ttlShort}";
-        Color savedCol = ttlRem > 60 ? DarkPalette.CacheHigh : ttlRem > 0 ? DarkPalette.WarningAmber : DarkPalette.TextSecondary;
+        Color ttlCol = ttlRem > 60 ? DarkPalette.CyanAccent : ttlRem > 0 ? DarkPalette.WarningAmber : DarkPalette.TextMuted;
+        float valRowY = row2Y + lblH + DarkPalette.Sf(1f, dpi);
+        float ttlPillW;
+        using (var ttlFont = DarkPalette.CreateMonoPixelFont(9.2f, dpi, FontStyle.Bold))
+        {
+            float tw = g.MeasureString(ttlShort, ttlFont, 80, StringFormat.GenericTypographic).Width;
+            ttlPillW = tw + DarkPalette.Sf(10f, dpi);
+            float ttlPillH = DarkPalette.Sf(14.5f, dpi);
+            var ttlRect = new RectangleF(area.Right - padX - ttlPillW, valRowY + (valH - ttlPillH) * 0.5f, ttlPillW, ttlPillH);
+            using var tBg = new SolidBrush(DarkPalette.WithAlpha(ttlCol, Math.Min(alpha255, DarkPalette.Current.IsLight ? 24 : 34)));
+            using var tPen = new Pen(DarkPalette.WithAlpha(ttlCol, Math.Min(alpha255, 130)), 0.9f);
+            using var tFg = new SolidBrush(DarkPalette.WithAlpha(ttlCol, alpha255));
+            using var sfC = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+            DarkPalette.FillRoundedRect(g, tBg, ttlRect, ttlPillH * 0.5f);
+            DarkPalette.DrawRoundedRect(g, tPen, ttlRect, ttlPillH * 0.5f);
+            g.DrawString(ttlShort, ttlFont, tFg, ttlRect, sfC);
+        }
+
+        string savedOnly = $"省 {ModelPricingService.FormatUsd(savedUsd)}";
+        Color savedCol = savedUsd > 0.004 ? DarkPalette.CacheHigh : DarkPalette.TextSecondary;
         using (var saveFont = DarkPalette.CreateUiPixelFont(10.2f, dpi, FontStyle.Bold))
         using (var saveBrush = new SolidBrush(DarkPalette.WithAlpha(savedCol, alpha255)))
         {
-            g.DrawString(savedAndTtl, saveFont, saveBrush, new RectangleF(padX + contentW * 0.42f, row2Y + lblH + DarkPalette.Sf(1f, dpi), contentW * 0.58f, valH), sfR);
+            float saveRight = area.Right - padX - ttlPillW - DarkPalette.Sf(5.5f, dpi);
+            float saveLeft = padX + contentW * 0.42f;
+            g.DrawString(savedOnly, saveFont, saveBrush, new RectangleF(saveLeft, valRowY, Math.Max(30f, saveRight - saveLeft), valH), sfR);
         }
 
         // ==================== 详情行 3：实时速率 + 24h 趋势微折线 ====================
@@ -1971,20 +2116,20 @@ public sealed class FloatingCapsuleForm : Form
 
         bool isBurning = burnRate >= 100.0;
         string burnText = isBurning
-            ? $"{TokenAggregatorService.FormatTokens((long)Math.Round(burnRate), _unitMode)} tok/m"
+            ? $"{TokenAggregatorService.FormatTokens((long)Math.Round(burnRate), _unitMode)} tok/min"
             : "当前空闲";
         Color burnCol = isBurning ? DarkPalette.WarningAmber : DarkPalette.TextSecondary;
         using (var burnFont = ContainsCjk(burnText)
-            ? DarkPalette.CreateUiPixelFont(10.4f, dpi, FontStyle.Bold)
-            : DarkPalette.CreateMonoPixelFont(10.4f, dpi, FontStyle.Bold))
+            ? DarkPalette.CreateUiPixelFont(10.2f, dpi, FontStyle.Bold)
+            : DarkPalette.CreateMonoPixelFont(10.2f, dpi, FontStyle.Bold))
         using (var burnBrush = new SolidBrush(DarkPalette.WithAlpha(burnCol, alpha255)))
         {
-            g.DrawString(burnText, burnFont, burnBrush, new RectangleF(sparkBox.X + boxPadX, sparkBox.Y + DarkPalette.Sf(15f, dpi), burnW + DarkPalette.Sf(4f, dpi), DarkPalette.Sf(15f, dpi)), sfL);
+            g.DrawString(burnText, burnFont, burnBrush, new RectangleF(sparkBox.X + boxPadX, sparkBox.Y + DarkPalette.Sf(15f, dpi), burnW + DarkPalette.Sf(12f, dpi), DarkPalette.Sf(15f, dpi)), sfL);
         }
 
-        float sparkX = sparkBox.X + boxPadX + burnW + DarkPalette.Sf(4f, dpi);
-        float sparkW = Math.Max(DarkPalette.Sf(46f, dpi), sparkBox.Right - boxPadX - sparkX);
-        var sparkRect = new RectangleF(sparkX, sparkBox.Y + DarkPalette.Sf(5f, dpi), sparkW, boxH - DarkPalette.Sf(10f, dpi));
+        float sparkX = sparkBox.X + boxPadX + burnW + DarkPalette.Sf(8f, dpi);
+        float sparkW = Math.Max(DarkPalette.Sf(44f, dpi), sparkBox.Right - boxPadX - sparkX);
+        var sparkRect = new RectangleF(sparkX, sparkBox.Y + DarkPalette.Sf(6f, dpi), sparkW, boxH - DarkPalette.Sf(11f, dpi));
         PaintHourlySparkline(g, sparkRect, snap?.Analytics?.ByHour, dpi, alpha255);
     }
 
@@ -2102,7 +2247,7 @@ public sealed class FloatingCapsuleForm : Form
 
         var pts = new PointF[n];
         float stepX = n > 1 ? rect.Width / (n - 1) : rect.Width;
-        float topPad = DarkPalette.Sf(2.8f, dpi);
+        float topPad = DarkPalette.Sf(5.0f, dpi);
         float bottomPad = DarkPalette.Sf(3.5f, dpi);
         float usableH = Math.Max(3f, rect.Height - topPad - bottomPad);
 
@@ -2246,6 +2391,63 @@ public sealed class FloatingCapsuleForm : Form
 
         return false;
     }
+
+    private const int ULW_ALPHA = 0x00000002;
+    private const byte AC_SRC_OVER = 0x00;
+    private const byte AC_SRC_ALPHA = 0x01;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint(int x, int y)
+    {
+        public int X = x;
+        public int Y = y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeSize(int cx, int cy)
+    {
+        public int Cx = cx;
+        public int Cy = cy;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private struct BlendFunction
+    {
+        public byte BlendOp;
+        public byte BlendFlags;
+        public byte SourceConstantAlpha;
+        public byte AlphaFormat;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UpdateLayeredWindow(
+        IntPtr hwnd,
+        IntPtr hdcDst,
+        ref NativePoint pptDst,
+        ref NativeSize psize,
+        IntPtr hdcSrc,
+        ref NativePoint pptSrc,
+        int crKey,
+        ref BlendFunction pblend,
+        int dwFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hDC);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool DeleteObject(IntPtr hObject);
 
     [DllImport("dwmapi.dll", EntryPoint = "DwmSetWindowAttribute")]
     private static extern int DwmSetWindowAttributeLocal(IntPtr hwnd, int attr, ref int attrValue, int attrSize);

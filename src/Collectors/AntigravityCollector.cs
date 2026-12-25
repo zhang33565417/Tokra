@@ -138,6 +138,7 @@ public sealed class AntigravityCollector
 
         int cacheHits = 0;
         int parsedNow = 0;
+        long parsedBytes = 0;
         int prunedCount = 0;
         long totalCallsLoaded = 0;
         byte[]? blobBuffer = null;
@@ -182,6 +183,7 @@ public sealed class AntigravityCollector
             if (TryParseDatabase(dbPath, stamp, ref blobBuffer, out var dbBuckets, out var parsedSession, out var dbWarning))
             {
                 parsedNow++;
+                parsedBytes += Math.Max(0, stamp.DbLength) + Math.Max(0, stamp.WalLength);
                 var dbEvents = BucketsToEvents(dbBuckets);
                 var enriched = dbBuckets.Length > 0 ? EnrichSessionMeta(dbPath, dbBuckets, parsedSession) : null;
                 _cache[dbPath] = new CachedDbEntry(stamp, dbEvents, dbBuckets, enriched);
@@ -238,10 +240,10 @@ public sealed class AntigravityCollector
                     kv.Value.Session);
             }
 
-            _indexCache.UpdateAntigravity(persistMap);
+            _indexCache.UpdateAntigravity(persistMap, deferPersist: true);
         }
 
-        LastRunHadHeavyParse = parsedNow > 0;
+        LastRunHadHeavyParse = parsedNow >= 5 || parsedBytes >= 2L * 1024 * 1024;
         sw.Stop();
         var note = dbFiles.Length == 0
             ? "目录下暂无对话数据库"
@@ -370,6 +372,7 @@ public sealed class AntigravityCollector
             }
 
             List<UsageEvent>? rawEvents = null;
+            Dictionary<string, (long LastMs, long LastCtx)>? lastContextByModel = null;
             long lastContextTokens = 0;
             long lastActivityMs = 0;
             string lastModel = string.Empty;
@@ -395,10 +398,20 @@ public sealed class AntigravityCollector
                                 rawEvents.Add(ev);
 
                                 long evMs = ev.Timestamp.ToUnixTimeMilliseconds();
+                                long evCtx = Math.Max(0L, ev.UncachedInputTokens + ev.CacheReadTokens);
+                                if (evCtx > 0 && !string.IsNullOrWhiteSpace(ev.ModelName))
+                                {
+                                    lastContextByModel ??= new Dictionary<string, (long, long)>(StringComparer.OrdinalIgnoreCase);
+                                    if (!lastContextByModel.TryGetValue(ev.ModelName, out var prevM) || evMs >= prevM.LastMs)
+                                    {
+                                        lastContextByModel[ev.ModelName] = (evMs, evCtx);
+                                    }
+                                }
+
                                 if (evMs >= lastActivityMs)
                                 {
                                     lastActivityMs = evMs;
-                                    lastContextTokens = Math.Max(0L, ev.UncachedInputTokens + ev.CacheReadTokens);
+                                    lastContextTokens = evCtx;
                                     lastModel = ev.ModelName;
                                     lastProvider = ev.Provider;
                                 }
@@ -422,8 +435,15 @@ public sealed class AntigravityCollector
                 buckets = CollectorIndexCache.EventsToBuckets(rawEvents);
                 string convId = Path.GetFileNameWithoutExtension(dbPath);
                 string primaryModel = ResolveDominantModel(buckets, lastModel);
+                // 优先取主力模型最近一次请求的上下文占用，避免结尾轻量辅助小模型请求覆盖真实上下文长度
+                long effectiveContextTokens = lastContextTokens;
+                if (lastContextByModel is not null && lastContextByModel.TryGetValue(primaryModel, out var primaryCtx))
+                {
+                    effectiveContextTokens = primaryCtx.LastCtx;
+                }
+
                 long ctxWin = ModelPricingService.GetDefaultContextWindow(primaryModel, lastProvider);
-                if (lastContextTokens > ctxWin && ctxWin < 1_000_000L)
+                if (effectiveContextTokens > ctxWin && ctxWin < 1_000_000L)
                 {
                     ctxWin = 1_000_000L;
                 }
@@ -433,7 +453,7 @@ public sealed class AntigravityCollector
                     Title: string.Empty,
                     WorkspacePath: string.Empty,
                     PrimaryModel: primaryModel,
-                    LastContextTokens: lastContextTokens,
+                    LastContextTokens: effectiveContextTokens,
                     ContextWindowTokens: ctxWin,
                     LastActivityUnixMs: lastActivityMs > 0 ? lastActivityMs : fallbackTime.ToUnixTimeMilliseconds());
             }
