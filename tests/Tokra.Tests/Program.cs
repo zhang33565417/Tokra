@@ -40,6 +40,9 @@ internal static class Program
             ("14. AuditFixes_MagpieCacheNoFalseHeavyParseAndDshHudActivity", TestAuditMagpieCacheAndDshActivityAsync),
             ("15. AuditFixes_AgyPrimaryContextAndOver30SessionsTracking", TestAuditAgyContextAndSessionsTrackingAsync),
             ("16. BugFix_HudDragCollapseClampAndShortDebounce", TestHudDragCollapseClampAndShortDebounceAsync),
+            ("17. ClaudeCode_DomesticModelsStreamingDedupSubagentsAndPricing", TestClaudeCodeDomesticModelsAndSubagentsAsync),
+            ("18. ClaudeCode_MagpieAntiDoubleCountAndHotCacheRestart", TestClaudeCodeMagpieAntiDoubleCountAndCacheAsync),
+            ("19. ClaudeCode_DirectCostStateBackfillAndStatsCacheFallback", TestClaudeCodeCostStateAndStatsCacheAsync),
         };
 
         foreach (var (name, action) in tests)
@@ -642,7 +645,7 @@ internal static class Program
         var emptyService = new TokenAggregatorService(emptyDir.CreatePaths());
         var emptySnap = await emptyService.RefreshAsync(TimeRangePreset.Today);
 
-        AssertEqual(3, emptySnap.ByTool.Count, "Empty snapshot must still contain 3 tools");
+        AssertEqual(4, emptySnap.ByTool.Count, "Empty snapshot must still contain 4 tools");
         AssertEqual(0L, emptySnap.TotalTokens, "Empty TotalTokens");
         AssertTrue(!double.IsNaN(emptySnap.CacheHitRate) && !double.IsInfinity(emptySnap.CacheHitRate), "Empty CacheHitRate finite");
         AssertEqual(0.0, emptySnap.CacheHitRate, "Empty CacheHitRate == 0");
@@ -1689,6 +1692,489 @@ internal static class Program
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// 验证 Claude Code 直连国产模型场景：
+    /// 1) 同一 message.id 多块流式写入去重（含 0-usage 中间行与 thinking_tokens）；
+    /// 2) 跳过 <synthetic> 内部合成消息；
+    /// 3) 剥离 [1m] 上下文后缀与 provider/model 路由前缀，正确推断国产模型 Provider 与单价（绝不被误按 Claude 计费）；
+    /// 4) 扫描 subagents/*.jsonl 归并到同一工作区与会话，并优先读取 sessions/*.json 会话标题。
+    /// </summary>
+    private static async Task TestClaudeCodeDomesticModelsAndSubagentsAsync()
+    {
+        using var dir = new TempDirectory();
+        var projRoot = dir.CreateSubDir("claude_projects");
+        var sessDir = dir.CreateSubDir("claude_sessions");
+        var projDir = Path.Combine(projRoot, "D--Work-DomesticApp");
+        var subDir = Path.Combine(projDir, "sess-dom-001", "subagents");
+        Directory.CreateDirectory(subDir);
+
+        var todayLocal = GetLocalNoon(DateTime.Now.Date);
+        string Iso(DateTimeOffset dto) => dto.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+
+        // sessions/*.json 提供活跃会话标题
+        await File.WriteAllTextAsync(
+            Path.Combine(sessDir, "9001.json"),
+            JsonSerializer.Serialize(new
+            {
+                sessionId = "sess-dom-001",
+                cwd = @"D:\Work\DomesticApp",
+                name = "国产模型联调任务"
+            }),
+            Encoding.UTF8);
+
+        var mainLines = new[]
+        {
+            JsonSerializer.Serialize(new
+            {
+                type = "user",
+                sessionId = "sess-dom-001",
+                cwd = @"D:\Work\DomesticApp",
+                timestamp = Iso(todayLocal),
+                message = new { role = "user", content = "帮我重构缓存层" }
+            }),
+            // 同 message.id 写 3 行：第 1 行 0-usage，第 2 行部分输出，第 3 行最终完整值
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = "sess-dom-001",
+                cwd = @"D:\Work\DomesticApp",
+                timestamp = Iso(todayLocal.AddSeconds(5)),
+                message = new
+                {
+                    id = "msg_glm_1",
+                    model = "glm-4.7",
+                    usage = new { input_tokens = 0, output_tokens = 0 }
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = "sess-dom-001",
+                cwd = @"D:\Work\DomesticApp",
+                timestamp = Iso(todayLocal.AddSeconds(6)),
+                message = new
+                {
+                    id = "msg_glm_1",
+                    model = "glm-4.7",
+                    usage = new { input_tokens = 3000, cache_read_input_tokens = 12000, output_tokens = 40 }
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = "sess-dom-001",
+                cwd = @"D:\Work\DomesticApp",
+                timestamp = Iso(todayLocal.AddSeconds(7)),
+                message = new
+                {
+                    id = "msg_glm_1",
+                    model = "glm-4.7",
+                    stop_reason = "tool_use",
+                    usage = new
+                    {
+                        input_tokens = 3000,
+                        cache_read_input_tokens = 12000,
+                        cache_creation_input_tokens = 0,
+                        cache_creation = new { ephemeral_5m_input_tokens = 500, ephemeral_1h_input_tokens = 0 },
+                        output_tokens = 250,
+                        output_tokens_details = new { thinking_tokens = 120 }
+                    }
+                }
+            }),
+            // <synthetic> 合成消息必须跳过
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = "sess-dom-001",
+                cwd = @"D:\Work\DomesticApp",
+                timestamp = Iso(todayLocal.AddSeconds(9)),
+                message = new
+                {
+                    id = "msg_syn_0",
+                    model = "<synthetic>",
+                    usage = new { input_tokens = 9999, output_tokens = 999 }
+                }
+            }),
+            // 带 provider 前缀与 [1m] 上下文标记的国产模型
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = "sess-dom-001",
+                cwd = @"D:\Work\DomesticApp",
+                timestamp = Iso(todayLocal.AddSeconds(20)),
+                message = new
+                {
+                    id = "msg_ds_1",
+                    model = "deepseek/deepseek-reasoner[1m]",
+                    stop_reason = "end_turn",
+                    usage = new
+                    {
+                        input_tokens = 4000,
+                        cache_read_input_tokens = 16000,
+                        cache_creation_input_tokens = 0,
+                        output_tokens = 600,
+                        output_tokens_details = new { thinking_tokens = 350 }
+                    }
+                }
+            })
+        };
+        await File.WriteAllLinesAsync(Path.Combine(projDir, "sess-dom-001.jsonl"), mainLines, Encoding.UTF8);
+
+        // 子代理日志（Kimi + MiniMax）
+        var subLines = new[]
+        {
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = "sess-dom-001",
+                cwd = @"D:\Work\DomesticApp",
+                isSidechain = true,
+                timestamp = Iso(todayLocal.AddSeconds(25)),
+                message = new
+                {
+                    id = "msg_kimi_sub",
+                    model = "kimi-k2.5",
+                    usage = new { input_tokens = 2000, cache_read_input_tokens = 8000, cache_creation_input_tokens = 0, output_tokens = 300 }
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = "sess-dom-001",
+                cwd = @"D:\Work\DomesticApp",
+                isSidechain = true,
+                timestamp = Iso(todayLocal.AddSeconds(28)),
+                message = new
+                {
+                    id = "msg_mm_sub",
+                    model = "MiniMax-M2.5",
+                    usage = new { input_tokens = 1000, cache_read_input_tokens = 4000, cache_creation_input_tokens = 0, output_tokens = 150 }
+                }
+            })
+        };
+        await File.WriteAllLinesAsync(Path.Combine(subDir, "agent-sub1.jsonl"), subLines, Encoding.UTF8);
+
+        var svc = new TokenAggregatorService(dir.CreatePaths(claudeProjectsDir: projRoot, claudeSessionsDir: sessDir));
+        var snap = await svc.RefreshAsync(TimeRangePreset.Today);
+
+        var claudeTool = AssertSingle(snap.ByTool.Where(t => t.Tool == ToolSource.ClaudeCode), "ClaudeCode tool");
+        AssertEqual(4L, claudeTool.Calls, "4 unique non-synthetic calls (2 main + 2 subagent)");
+        AssertEqual(10_000L, claudeTool.UncachedInputTokens, "Uncached: 3000+4000+2000+1000");
+        AssertEqual(40_000L, claudeTool.CacheReadTokens, "CacheRead: 12000+16000+8000+4000");
+        AssertEqual(500L, claudeTool.CacheWriteTokens, "CacheWrite from ephemeral_5m fallback");
+        AssertEqual(1_300L, claudeTool.OutputTokens, "Output: 250+600+300+150");
+        AssertEqual(470L, claudeTool.ReasoningTokens, "Reasoning: 120+350");
+
+        var glmRow = AssertSingle(snap.ByModel.Where(m => m.ModelName == "glm-4.7"), "glm-4.7 row");
+        AssertEqual("Zhipu", glmRow.ProviderHint, "glm-4.7 inferred Zhipu provider");
+
+        var dsRow = AssertSingle(snap.ByModel.Where(m => m.ModelName == "deepseek-reasoner"), "deepseek-reasoner stripped prefix & [1m]");
+        AssertEqual("deepseek", dsRow.ProviderHint, "deepseek provider from prefix");
+
+        // 确认国产模型哪怕带 anthropic-compatible hint 也不会错按 Claude Sonnet ($3/$15) 计价
+        var glmRate = ModelPricingService.ResolveRate("glm-4.7", "anthropic-compatible");
+        AssertTrue(glmRate.InputPer1M < 1.0 && glmRate.OutputPer1M < 3.0, "glm-4.7 priced as GLM, not Claude");
+        var bailingRate = ModelPricingService.ResolveRate("Ling-3.3-flash-1225", "bailing");
+        AssertTrue(!bailingRate.IsFallback && bailingRate.InputPer1M < 0.3, "Bailing Ling-3.3-flash recognized");
+
+        var session = AssertSingle(snap.Analytics!.SessionList, "Merged domestic Claude session");
+        AssertEqual("国产模型联调任务", session.Title, "Title from sessions/*.json");
+        AssertEqual("DomesticApp", session.WorkspaceName, "Workspace attribution");
+        AssertEqual(1_000_000L, session.ContextWindowTokens, "Explicit [1m] context window honored");
+        AssertEqual(20_000L, session.LastContextTokens, "Main thread last context (4000+16000, unaffected by subagents)");
+
+        // 验证 ToolSource.ClaudeCode 筛选
+        var filtered = svc.QueryCached(TimeRangePreset.Today, ToolSource.ClaudeCode);
+        AssertEqual(snap.TotalTokens, filtered.TotalTokens, "ClaudeCode filter preserves totals");
+    }
+
+    /// <summary>
+    /// 验证 Claude Code JSONL 与 Magpie (agent=="claude") 协同防双算 + v4 索引缓存重启一致性：
+    /// 1) 同一 response_id == message.id 绝不双算；
+    /// 2) JSONL 落 0 的流式国产模型轮次自动由 Magpie 真实 token 补全；
+    /// 3) Magpie 捕获的内部辅助调用 + JSONL 独有直连调用同时完整保留；
+    /// 4) 工作区归因从 JSONL 合并到同一会话，重启热加载缓存结果 100% 一致。
+    /// </summary>
+    private static async Task TestClaudeCodeMagpieAntiDoubleCountAndCacheAsync()
+    {
+        using var dir = new TempDirectory();
+        var projRoot = dir.CreateSubDir("claude_projects");
+        var projDir = Path.Combine(projRoot, "D--Work-HybridApp");
+        Directory.CreateDirectory(projDir);
+        var magpiePath = Path.Combine(dir.Root, "magpie-usage.jsonl");
+        var cachePath = Path.Combine(dir.Root, "collector-index-v4.json");
+
+        var todayLocal = GetLocalNoon(DateTime.Now.Date);
+        string Iso(DateTimeOffset dto) => dto.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+        const string sid = "a03a8dcc-6867-4f5b-bdf2-410de1d3e1e8";
+
+        var jsonlLines = new[]
+        {
+            // 1) 与 Magpie response_id 完全重合的调用（应被防双算跳过）
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = sid,
+                cwd = @"D:\Work\HybridApp",
+                timestamp = Iso(todayLocal.AddSeconds(10)),
+                message = new
+                {
+                    id = "0b45ad6017982723922102615ec97c",
+                    model = "bailing/Ling-3.3-flash-1225",
+                    usage = new { input_tokens = 1005, cache_read_input_tokens = 25344, output_tokens = 197 }
+                }
+            }),
+            // 2) JSONL 写为 0-usage 的国产模型轮次（Magpie 里有真实值）
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = sid,
+                cwd = @"D:\Work\HybridApp",
+                timestamp = Iso(todayLocal.AddSeconds(20)),
+                message = new
+                {
+                    id = "0b4342e517982723966827426e532b",
+                    model = "bailing/Ling-3.3-flash-1225",
+                    usage = new { input_tokens = 0, output_tokens = 0 }
+                }
+            }),
+            // 3) 同会话中未走 Magpie 的直连调用（应完整保留）
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = sid,
+                cwd = @"D:\Work\HybridApp",
+                timestamp = Iso(todayLocal.AddSeconds(40)),
+                message = new
+                {
+                    id = "msg_direct_extra_01",
+                    model = "bailing/Ling-3.3-flash-1225",
+                    usage = new { input_tokens = 2000, cache_read_input_tokens = 10000, output_tokens = 300 }
+                }
+            })
+        };
+        await File.WriteAllLinesAsync(Path.Combine(projDir, sid + ".jsonl"), jsonlLines, Encoding.UTF8);
+
+        var magpieLines = new[]
+        {
+            // 重合项 1
+            JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["t"] = Iso(todayLocal.AddSeconds(10)),
+                ["agent"] = "claude",
+                ["provider"] = "bailing",
+                ["served"] = "Ling-3.3-flash-1225",
+                ["response_id"] = "0b45ad6017982723922102615ec97c",
+                ["session"] = sid,
+                ["in"] = 1005, ["cache_read"] = 25344, ["cache_write"] = 0, ["out"] = 197, ["reasoning"] = 0, ["status"] = 200
+            }),
+            // 0-usage 轮次的真实代理数据
+            JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["t"] = Iso(todayLocal.AddSeconds(20)),
+                ["agent"] = "claude",
+                ["provider"] = "bailing",
+                ["served"] = "Ling-3.3-flash-1225",
+                ["response_id"] = "0b4342e517982723966827426e532b",
+                ["session"] = sid,
+                ["in"] = 4400, ["cache_read"] = 26368, ["cache_write"] = 0, ["out"] = 229, ["reasoning"] = 0, ["status"] = 200
+            }),
+            // Claude Code 内部辅助调用（未写入 JSONL）
+            JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["t"] = Iso(todayLocal.AddSeconds(25)),
+                ["agent"] = "claude",
+                ["provider"] = "workbuddy-ai",
+                ["served"] = "deepseek-v4.1-flash",
+                ["response_id"] = "msg_aux_title_01",
+                ["session"] = sid,
+                ["in"] = 835, ["cache_read"] = 0, ["cache_write"] = 0, ["out"] = 231, ["reasoning"] = 217, ["status"] = 200
+            })
+        };
+        await File.WriteAllLinesAsync(magpiePath, magpieLines, Encoding.UTF8);
+
+        var paths = dir.CreatePaths(claudeProjectsDir: projRoot, magpieUsagePath: magpiePath);
+
+        TokenSnapshot snap1;
+        using (var cache1 = new CollectorIndexCache(cachePath))
+        {
+            var svc1 = new TokenAggregatorService(paths, cache1);
+            snap1 = await svc1.RefreshAsync(TimeRangePreset.Today);
+            cache1.Flush(forceImmediate: true);
+        }
+
+        // 预期：3 条 Magpie + 1 条直连 JSONL = 4 次调用（重合项绝不双算）
+        var claude1 = AssertSingle(snap1.ByTool.Where(t => t.Tool == ToolSource.ClaudeCode), "ClaudeCode cold");
+        AssertEqual(4L, claude1.Calls, "3 Magpie + 1 unique direct JSONL");
+        AssertEqual(8_240L, claude1.UncachedInputTokens, "1005 + 4400 + 835 + 2000");
+        AssertEqual(61_712L, claude1.CacheReadTokens, "25344 + 26368 + 0 + 10000");
+        AssertEqual(957L, claude1.OutputTokens, "197 + 229 + 231 + 300");
+        AssertEqual(217L, claude1.ReasoningTokens, "Aux call reasoning preserved");
+
+        // bailing/Ling-3.3-flash-1225 与 Magpie served Ling-3.3-flash-1225 必须合并为同一模型行
+        var lingRow = AssertSingle(snap1.ByModel.Where(m => m.ModelName == "Ling-3.3-flash-1225"), "Unified Ling model row");
+        AssertEqual(3L, lingRow.Calls, "2 Magpie + 1 direct merged into single Ling row");
+
+        // 项目归因必须将整场 4 次调用归到 HybridApp 且总账 100% 吻合
+        var proj = AssertSingle(snap1.Analytics!.ProjectList, "Single attributed project");
+        AssertEqual("HybridApp", proj.ProjectName, "HybridApp attribution");
+        AssertEqual(snap1.TotalTokens, proj.TotalTokens, "Project total == Snapshot total");
+
+        // 重启热加载 v4 索引缓存，结果必须完全一致
+        using (var cache2 = new CollectorIndexCache(cachePath))
+        {
+            var svc2 = new TokenAggregatorService(paths, cache2);
+            var snap2 = await svc2.RefreshAsync(TimeRangePreset.Today);
+            AssertEqual(snap1.TotalTokens, snap2.TotalTokens, "Warm cache restart TotalTokens exact match");
+            AssertEqual(snap1.TotalCalls, snap2.TotalCalls, "Warm cache restart TotalCalls exact match");
+            AssertEqual(snap1.ReasoningTokens, snap2.ReasoningTokens, "Warm cache restart Reasoning exact match");
+        }
+    }
+
+    /// <summary>
+    /// 验证直连场景 cost-state 差额回补 + stats-cache.json 历史被清理日期守恒回退：
+    /// 1) 直连无 Magpie 时，cost-state 将隐藏辅助调用与 0-usage 轮次精准补齐且不超算；
+    /// 2) stats-cache.json 跳过已被 JSONL 覆盖的今日日期，仅还原历史被清理日期，且整数之和 100% 守恒。
+    /// </summary>
+    private static async Task TestClaudeCodeCostStateAndStatsCacheAsync()
+    {
+        using var dir = new TempDirectory();
+        var projRoot = dir.CreateSubDir("claude_projects");
+        var projDir = Path.Combine(projRoot, "D--Work-DirectOnly");
+        Directory.CreateDirectory(projDir);
+        var statsPath = Path.Combine(dir.Root, "stats-cache.json");
+
+        var todayLocal = GetLocalNoon(DateTime.Now.Date);
+        var todayKey = todayLocal.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var day1Key = todayLocal.AddDays(-10).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var day2Key = todayLocal.AddDays(-9).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        string Iso(DateTimeOffset dto) => dto.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+
+        var lines = new[]
+        {
+            // 包含 API Key 的首条用户提示词必须被屏蔽，避免泄露到会话标题
+            JsonSerializer.Serialize(new
+            {
+                type = "user",
+                sessionId = "sess-direct-cs",
+                cwd = @"D:\Work\DirectOnly",
+                timestamp = Iso(todayLocal.AddSeconds(-5)),
+                message = new { role = "user", content = "API Key: sk-secret1234567890abcdef" }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = "sess-direct-cs",
+                cwd = @"D:\Work\DirectOnly",
+                timestamp = Iso(todayLocal),
+                message = new
+                {
+                    id = "msg_qwen_1",
+                    model = "qwen3-coder-plus",
+                    usage = new { input_tokens = 1000, cache_read_input_tokens = 5000, cache_creation_input_tokens = 0, output_tokens = 200 }
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                type = "assistant",
+                sessionId = "sess-direct-cs",
+                cwd = @"D:\Work\DirectOnly",
+                timestamp = Iso(todayLocal.AddSeconds(10)),
+                message = new
+                {
+                    id = "msg_qwen_zero",
+                    model = "qwen3-coder-plus",
+                    usage = new { input_tokens = 0, output_tokens = 0 }
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                type = "cost-state",
+                sessionId = "sess-direct-cs",
+                modelUsage = new Dictionary<string, object>
+                {
+                    ["qwen3-coder-plus"] = new
+                    {
+                        inputTokens = 3500,
+                        cacheReadInputTokens = 12000,
+                        cacheCreationInputTokens = 200,
+                        outputTokens = 550,
+                        thinkingTokens = 90
+                    },
+                    ["doubao-seed-code"] = new
+                    {
+                        inputTokens = 500,
+                        cacheReadInputTokens = 1000,
+                        cacheCreationInputTokens = 0,
+                        outputTokens = 150,
+                        thinkingTokens = 40
+                    }
+                }
+            })
+        };
+        await File.WriteAllLinesAsync(Path.Combine(projDir, "sess-direct-cs.jsonl"), lines, Encoding.UTF8);
+
+        var statsObj = new
+        {
+            version = 1,
+            lastComputedDate = todayKey,
+            dailyActivity = new[]
+            {
+                new { date = day1Key, messageCount = 10, sessionCount = 1, toolCallCount = 2 },
+                new { date = day2Key, messageCount = 20, sessionCount = 2, toolCallCount = 4 },
+                new { date = todayKey, messageCount = 100, sessionCount = 5, toolCallCount = 10 }
+            },
+            dailyModelTokens = new object[]
+            {
+                new { date = day1Key, tokensByModel = new Dictionary<string, long> { ["glm-4.7"] = 1000 } },
+                new { date = day2Key, tokensByModel = new Dictionary<string, long> { ["glm-4.7"] = 3000 } },
+                // 今日已被 JSONL 覆盖，必须跳过，避免重复污染 Today
+                new { date = todayKey, tokensByModel = new Dictionary<string, long> { ["qwen3-coder-plus"] = 999999 } }
+            },
+            modelUsage = new Dictionary<string, object>
+            {
+                ["glm-4.7"] = new
+                {
+                    inputTokens = 3600,
+                    outputTokens = 400,
+                    cacheReadInputTokens = 8000,
+                    cacheCreationInputTokens = 0
+                },
+                ["qwen3-coder-plus"] = new
+                {
+                    inputTokens = 900000,
+                    outputTokens = 99999,
+                    cacheReadInputTokens = 500000,
+                    cacheCreationInputTokens = 0
+                }
+            }
+        };
+        await File.WriteAllTextAsync(statsPath, JsonSerializer.Serialize(statsObj), Encoding.UTF8);
+
+        var svc = new TokenAggregatorService(dir.CreatePaths(claudeProjectsDir: projRoot, claudeStatsCachePath: statsPath));
+        var today = await svc.RefreshAsync(TimeRangePreset.Today);
+        var allTime = svc.QueryCached(TimeRangePreset.AllTime);
+
+        // Today 应精确对齐 cost-state（且绝不被 stats-cache 里的 999999 污染）
+        var cToday = AssertSingle(today.ByTool.Where(t => t.Tool == ToolSource.ClaudeCode), "Today ClaudeCode");
+        AssertEqual(4_000L, cToday.UncachedInputTokens, "Today uncached matches cost-state (3500+500)");
+        var directSession = AssertSingle(today.Analytics!.SessionList, "Direct session");
+        AssertTrue(!directSession.Title.Contains("sk-", StringComparison.OrdinalIgnoreCase), "Sensitive key stripped from session title");
+        AssertEqual("Claude Code · DirectOnly", directSession.Title, "Fallback to clean project title when prompt contains API key");
+        AssertEqual(13_000L, cToday.CacheReadTokens, "Today cacheRead matches cost-state (12000+1000)");
+        AssertEqual(200L, cToday.CacheWriteTokens, "Today cacheWrite matches cost-state");
+        AssertEqual(700L, cToday.OutputTokens, "Today output matches cost-state (550+150)");
+        AssertEqual(130L, cToday.ReasoningTokens, "Today reasoning matches cost-state (90+40)");
+
+        // AllTime 应精确包含历史两天 glm-4.7 守恒总量（3600 in + 8000 cr + 400 out = 12000）
+        var glmAll = AssertSingle(allTime.ByModel.Where(m => m.ModelName == "glm-4.7"), "Historical glm-4.7 restored");
+        AssertEqual(3_600L, glmAll.UncachedInputTokens, "Historical glm-4.7 uncached conserved");
+        AssertEqual(8_000L, glmAll.CacheReadTokens, "Historical glm-4.7 cacheRead conserved");
+        AssertEqual(400L, glmAll.OutputTokens, "Historical glm-4.7 output conserved");
+        AssertEqual(12_000L, allTime.Analytics!.UnknownHourTokens, "Historical stats-cache counted in UnknownHourTokens");
+        AssertEqual(allTime.TotalTokens, allTime.Analytics.ByHour.Sum(h => h.TotalTokens) + allTime.Analytics.UnknownHourTokens, "Hour + UnknownHour invariant holds");
+    }
+
     private static DateTimeOffset GetLocalNoon(DateTime localDate)
     {
         var dt = DateTime.SpecifyKind(localDate.Date.AddHours(12), DateTimeKind.Local);
@@ -1791,7 +2277,11 @@ internal static class Program
             string? dshLedgerPath = null,
             string? magpieUsagePath = null,
             string? antigravitySummariesDbPath = null,
-            string? codexSessionIndexPath = null)
+            string? codexSessionIndexPath = null,
+            string? claudeProjectsDir = null,
+            string? claudeSessionsDir = null,
+            string? claudeHistoryPath = null,
+            string? claudeStatsCachePath = null)
         {
             return new DataSourcePaths
             {
@@ -1802,6 +2292,10 @@ internal static class Program
                 CodexSessionIndexPath = codexSessionIndexPath ?? Path.Combine(Root, "missing-session-index.jsonl"),
                 DshLedgerPath = dshLedgerPath ?? Path.Combine(Root, "missing-ledger.json"),
                 MagpieUsagePath = magpieUsagePath ?? Path.Combine(Root, "missing-usage.jsonl"),
+                ClaudeProjectsDir = claudeProjectsDir ?? Path.Combine(Root, "missing-claude-projects"),
+                ClaudeSessionsDir = claudeSessionsDir ?? Path.Combine(Root, "missing-claude-sessions"),
+                ClaudeHistoryPath = claudeHistoryPath ?? Path.Combine(Root, "missing-claude-history.jsonl"),
+                ClaudeStatsCachePath = claudeStatsCachePath ?? Path.Combine(Root, "missing-claude-stats.json"),
             };
         }
 

@@ -19,7 +19,7 @@ namespace Tokra.Services;
 /// </summary>
 public sealed class CollectorIndexCache : IDisposable
 {
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
     public const byte UnknownHour = 255;
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
@@ -52,7 +52,7 @@ public sealed class CollectorIndexCache : IDisposable
         else
         {
             var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            _cachePath = Path.Combine(localAppData, "Tokra", "collector-index-v3.json");
+            _cachePath = Path.Combine(localAppData, "Tokra", "collector-index-v4.json");
             _usingDefaultPath = true;
         }
     }
@@ -275,6 +275,36 @@ public sealed class CollectorIndexCache : IDisposable
         }
     }
 
+    public void UpdateClaudeFiles(Dictionary<string, CachedClaudeFile> files, bool deferPersist = false)
+    {
+        lock (_saveLock)
+        {
+            var data = EnsureMemoryDataNoLock();
+            data.Version = CurrentVersion;
+            data.ClaudeFiles = files;
+            _dirty = true;
+            if (!deferPersist)
+            {
+                PersistOrScheduleNoLock(forceImmediate: false);
+            }
+        }
+    }
+
+    public void UpdateClaudeMagpie(CachedClaudeMagpieState? state, bool deferPersist = false)
+    {
+        lock (_saveLock)
+        {
+            var data = EnsureMemoryDataNoLock();
+            data.Version = CurrentVersion;
+            data.ClaudeMagpieState = state;
+            _dirty = true;
+            if (!deferPersist)
+            {
+                PersistOrScheduleNoLock(forceImmediate: false);
+            }
+        }
+    }
+
     public void Flush(bool forceImmediate = true)
     {
         lock (_saveLock)
@@ -355,7 +385,7 @@ public sealed class CollectorIndexCache : IDisposable
                 return;
             }
 
-            string[] legacyNames = ["collector-index-v1.json", "collector-index-v2.json"];
+            string[] legacyNames = ["collector-index-v1.json", "collector-index-v2.json", "collector-index-v3.json"];
             foreach (string name in legacyNames)
             {
                 string p = Path.Combine(dir, name);
@@ -422,6 +452,7 @@ public sealed class CollectorIndexCache : IDisposable
 
             data.AntigravityFiles ??= new Dictionary<string, CachedAntigravityFile>(StringComparer.OrdinalIgnoreCase);
             data.CodexFiles ??= new Dictionary<string, CachedCodexFile>(StringComparer.OrdinalIgnoreCase);
+            data.ClaudeFiles ??= new Dictionary<string, CachedClaudeFile>(StringComparer.OrdinalIgnoreCase);
             return data;
         }
         catch
@@ -480,6 +511,9 @@ public sealed class CollectorIndexCache : IDisposable
         public Dictionary<string, CachedCodexFile> CodexFiles { get; set; } =
             new(StringComparer.OrdinalIgnoreCase);
         public CachedMagpieState? MagpieState { get; set; }
+        public Dictionary<string, CachedClaudeFile> ClaudeFiles { get; set; } =
+            new(StringComparer.OrdinalIgnoreCase);
+        public CachedClaudeMagpieState? ClaudeMagpieState { get; set; }
     }
 
     public sealed record CachedMagpieState(
@@ -489,6 +523,61 @@ public sealed class CollectorIndexCache : IDisposable
         long TotalCalls,
         CompactBucket[] Buckets,
         string[] DshDates);
+
+    public sealed record CachedClaudeMessage(
+        string ResponseId,
+        string RequestId,
+        int DateYmd,
+        byte Hour,
+        string Model,
+        string Provider,
+        long UncachedIn,
+        long CacheRead,
+        long CacheWrite,
+        long Out,
+        long Reasoning,
+        long UnixMs);
+
+    public sealed record CachedClaudeCostModel(
+        string Model,
+        string Provider,
+        long UncachedIn,
+        long CacheRead,
+        long CacheWrite,
+        long Out,
+        long Reasoning);
+
+    public sealed record CachedClaudeFile(
+        long Len,
+        long Ticks,
+        string SessionId,
+        bool IsSubagent,
+        string WorkspacePath,
+        string Title,
+        long LastContextTokens,
+        long ContextWindowTokens,
+        long LastActivityUnixMs,
+        int ZeroUsageAssistantCount,
+        CachedClaudeMessage[] Messages,
+        CachedClaudeCostModel[] CostStateModels);
+
+    public sealed record CachedClaudeMagpieSession(
+        string SessionId,
+        string PrimaryModel,
+        long LastContextTokens,
+        long ContextWindowTokens,
+        long LastActivityUnixMs,
+        CompactBucket[] Buckets);
+
+    public sealed record CachedClaudeMagpieState(
+        string FilePath,
+        long Offset,
+        long LastWriteTicksUtc,
+        long TotalCalls,
+        CompactBucket[] Buckets,
+        string[] CoveredDates,
+        string[] ResponseIds,
+        CachedClaudeMagpieSession[] Sessions);
 
     public sealed record CachedSessionMeta(
         string SessionId,

@@ -798,18 +798,19 @@ public sealed class ProjectsPageView : Panel
                 g.DrawString(countText, cntFont, mutBrush, new RectangleF(rect.Right - padX - rightColW, footTop + DarkPalette.Sf(18f, dpi), rightColW, DarkPalette.Sf(15f, dpi)), sfR);
             }
 
-            // 最底部 3px 三工具占比微条
+            // 最底部 3px 四工具占比微条
             float barH = DarkPalette.Sf(3.2f, dpi);
             var barRect = new RectangleF(rect.X + padX, rect.Bottom - DarkPalette.Sf(8f, dpi) - barH, innerW, barH);
-            FloatingCapsuleForm.DrawSegmentedToolBar(g, barRect, proj.AntigravityTokens, proj.CodexTokens, proj.DshTokens, dpi);
+            FloatingCapsuleForm.DrawSegmentedToolBar(g, barRect, proj.AntigravityTokens, proj.CodexTokens, proj.DshTokens, dpi, proj.ClaudeCodeTokens);
         }
 
         private static string BuildToolSplitTip(ProjectSummary p, TokenUnitMode unitMode)
         {
-            var parts = new List<string>(3);
+            var parts = new List<string>(4);
             if (p.AntigravityTokens > 0) parts.Add($"Antigravity {TokenAggregatorService.FormatTokens(p.AntigravityTokens, unitMode)}");
             if (p.CodexTokens > 0) parts.Add($"Codex {TokenAggregatorService.FormatTokens(p.CodexTokens, unitMode)}");
             if (p.DshTokens > 0) parts.Add($"dsh {TokenAggregatorService.FormatTokens(p.DshTokens, unitMode)}");
+            if (p.ClaudeCodeTokens > 0) parts.Add($"Claude Code {TokenAggregatorService.FormatTokens(p.ClaudeCodeTokens, unitMode)}");
             return parts.Count > 0 ? "工具分布：" + string.Join(" · ", parts) : "工具分布：--";
         }
     }

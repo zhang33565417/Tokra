@@ -16,7 +16,7 @@
 
 ## 为什么做 Tokra？
 
-在日常 AI 辅助编程中，如果你同时使用 **Antigravity**、**Codex** 以及 **dsh（含 Magpie 路由）**，消耗数据往往分散在不同的本地数据库与 JSONL 日志里：
+在日常 AI 辅助编程中，如果你同时使用 **Antigravity**、**Codex**、**Claude Code**（含连接国产/自定义模型）以及 **dsh（含 Magpie 路由）**，消耗数据往往分散在不同的本地数据库与 JSONL 日志里：
 
 - 看不清今天到底烧了多少 Token、哪个模型是主力、思考推理（Reasoning）占了多大比例；
 - 不知道 **Prompt Cache 命中率** 与缓存复用到底帮你省了多少等效 API 费用；
@@ -51,8 +51,8 @@
 - 支持 **中文单位（`万` / `亿`）** 与 **英文单位（`K` / `M` / `B`）** 一键切换并持久化保存。
 
 ### 4. 极低内存与秒级增量刷新
-- **实时文件监听**：通过 `FileSystemWatcher` + `1.2s` 防抖自动感知 Antigravity / Codex / dsh / Magpie 日志写入并触发增量刷新。
-- **毫秒级热启动**：采用固定 64 KB 字节流扫描与 BLOB 缓冲复用，并将按文件预聚合的日桶与会话元数据索引持久化至 `%LOCALAPPDATA%\Tokra\collector-index-v3.json`，避免重复全量扫描历史大文件。
+- **实时文件监听**：通过 `FileSystemWatcher` + `1.2s` 防抖自动感知 Antigravity / Codex / Claude Code / dsh / Magpie 日志写入并触发增量刷新。
+- **毫秒级热启动**：采用固定 64 KB 字节流扫描与 BLOB 缓冲复用，并将按文件预聚合的日桶与会话元数据索引持久化至 `%LOCALAPPDATA%\Tokra\collector-index-v4.json`，避免重复全量扫描历史大文件。
 - **克制内存占用**：详情看板按需懒加载、关闭即销毁并温和修剪冷页工作集；配合 Workstation GC 与 `RetainVMGarbageCollection=false`，长期驻留系统托盘依然轻盈。
 
 ---
@@ -108,13 +108,14 @@ Tokra 全程以 **100% 本地只读** 方式采集各工具落盘记录，并针
 | **Antigravity** | `%USERPROFILE%\.gemini\antigravity\conversations\*.db` | 通过系统原生 `winsqlite3.dll`（`SQLITE_OPEN_READONLY \| SQLITE_OPEN_NOMUTEX` + `PRAGMA query_only=ON`）只读解析 `gen_metadata` 与 `steps` 的 Protobuf Wire 数据，并读取 `conversation_summaries` 完成标题与工作区归因。`uncached_input` 与 `cache_read` 独立计数；自动归一化历史版本号别名。 |
 | **Codex** | `%USERPROFILE%\.codex\sessions\**\*.jsonl`<br>`%USERPROFILE%\.codex\archived_sessions\**\*.jsonl` | 逐行流式解析，结合 `session_meta`、`turn_context` 追踪工作区、模型与上下文窗口。因 Codex 的 `input_tokens` 已包含 `cached_input_tokens`，严格拆分为 `新输入 = max(0, input_tokens - cached_input_tokens)`，并基于 `total_token_usage` 差分去重，避免重复上报或会话恢复重置导致的重复统计。 |
 | **dsh + Magpie** | `%USERPROFILE%\.dsh\storages\cost-meter\ledger.json`<br>`%USERPROFILE%\.config\magpie\usage.jsonl` | **协同防重复机制**：当某自然日内 Magpie `usage.jsonl` 存在 `agent == "dsh"` 调用记录时，自动跳过 `ledger.json` 当日所有 `magpie:*` 与 `magpie-*`（如 `magpie-responses:*`）虚拟路由项，直接采用 Magpie 的真实 `served` 模型明细替代；同日直连供应商条目完整保留，早期无 Magpie 日志日期自动平滑回退 `ledger.json`。 |
+| **Claude Code** | `%USERPROFILE%\.claude\projects\**\*.jsonl`（支持 `CLAUDE_CONFIG_DIR`）<br>`%USERPROFILE%\.config\magpie\usage.jsonl`（`agent == "claude"`）<br>`%USERPROFILE%\.claude\stats-cache.json` | **三源协同与国产模型深度适配**：流式解析主会话与 `subagents/*.jsonl`，按 `message.id` 合并多块流式回复防重复；若走 Magpie 代理则以 `response_id == message.id` 精准去重，同时补全代理端捕获的内部辅助调用与 0-usage 轮次；直连国产模型（GLM / DeepSeek / Kimi / MiniMax / Qwen / 百灵 Ling / 豆包等）时通过 `cost-state` 补齐隐藏调用差额，并自动回退读取 `stats-cache.json` 还原被 30 天清理的历史日期。 |
 
 ### 统一指标公式
 
 - **总输入（Total Input）**：`UncachedInput + CacheRead + CacheWrite`
 - **总消耗（Total Tokens）**：`TotalInput + Output`（`Reasoning` 属于输出中的思考推理部分，展示占比但不重复叠加至总消耗）
 - **Prompt Cache 命中率（Cache Hit Rate）**：`CacheRead / TotalInput`（当 `TotalInput == 0` 时安全返回 `0%`）
-- **等效 API 费用与缓存节省**：由本地静态公开费率表 [`ModelPricingService.cs`](src/Services/ModelPricingService.cs) 纯离线估算，支持主流 Claude / Gemini / OpenAI / DeepSeek / Qwen / Kimi / GLM / MiniMax 系列及免费档位识别（标注 `-free` / `:free` 时费用计为 `$0.00`）。
+- **等效 API 费用与缓存节省**：由本地静态公开费率表 [`ModelPricingService.cs`](src/Services/ModelPricingService.cs) 纯离线估算，支持主流 Claude / Gemini / OpenAI / DeepSeek / 智谱 GLM / Kimi / MiniMax / 通义千问 Qwen / 蚂蚁百灵 Ling / 豆包等国产模型及免费档位识别（标注 `-free` / `:free` 时费用计为 `$0.00`）。
 
 ---
 
@@ -192,4 +193,4 @@ Tokra/
 
 - **100% 本地只读**：仅读取本机磁盘上的历史对话与用量日志文件；SQLite 全程只读打开并启用 `query_only=ON`，绝不锁定、修改或删除任何 AI 工具的运行数据。
 - **零网络请求与零遥测**：不包含任何联网上报、埋点统计或在线更新检测逻辑，所有聚合与费用估算均在本地内存完成。
-- **透明的本地落盘**：仅在 `%LOCALAPPDATA%\Tokra\` 下保存用户偏好（`settings.json`）与预聚合缓存（`collector-index-v3.json`）；开机自启仅在用户手动勾选时写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。
+- **透明的本地落盘**：仅在 `%LOCALAPPDATA%\Tokra\` 下保存用户偏好（`settings.json`）与预聚合缓存（`collector-index-v4.json`）；开机自启仅在用户手动勾选时写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。

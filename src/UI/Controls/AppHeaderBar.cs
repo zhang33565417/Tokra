@@ -166,7 +166,8 @@ public sealed class AppHeaderBar : Panel
                 new SegmentItem<ToolFilterOption>(ToolFilterOption.All, "全部", "全部"),
                 new SegmentItem<ToolFilterOption>(ToolFilterOption.Antigravity, "AGY", "AGY", () => DarkPalette.ToolAntigravity, ToolTipText: "仅查看 Antigravity"),
                 new SegmentItem<ToolFilterOption>(ToolFilterOption.Codex, "Codex", "CDX", () => DarkPalette.ToolCodex, ToolTipText: "仅查看 Codex"),
-                new SegmentItem<ToolFilterOption>(ToolFilterOption.Dsh, "dsh", "dsh", () => DarkPalette.ToolDsh, ToolTipText: "仅查看 dsh / Magpie")
+                new SegmentItem<ToolFilterOption>(ToolFilterOption.Dsh, "dsh", "dsh", () => DarkPalette.ToolDsh, ToolTipText: "仅查看 dsh / Magpie"),
+                new SegmentItem<ToolFilterOption>(ToolFilterOption.ClaudeCode, "Claude", "CLD", () => DarkPalette.ToolClaudeCode, ToolTipText: "仅查看 Claude Code")
             ],
             ToolFilterOption.All,
             _toolTip)
@@ -186,6 +187,7 @@ public sealed class AppHeaderBar : Panel
                 ToolFilterOption.Antigravity => ToolSource.Antigravity,
                 ToolFilterOption.Codex => ToolSource.Codex,
                 ToolFilterOption.Dsh => ToolSource.Dsh,
+                ToolFilterOption.ClaudeCode => ToolSource.ClaudeCode,
                 _ => null
             };
             ToolFilterChanged?.Invoke(tool);
@@ -603,6 +605,7 @@ public sealed class AppHeaderBar : Panel
         All,
         Antigravity,
         Codex,
-        Dsh
+        Dsh,
+        ClaudeCode
     }
 }

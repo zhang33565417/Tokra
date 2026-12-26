@@ -40,6 +40,7 @@ public sealed record ThemePalette(
     Color ToolAntigravity,
     Color ToolCodex,
     Color ToolDsh,
+    Color ToolClaudeCode,
     Color AccentThink,
     Color CyanAccent,
     Color CacheHigh,
@@ -96,6 +97,7 @@ public static class DarkPalette
         ToolAntigravity: Color.FromArgb(0x4F, 0x8C, 0xFF),
         ToolCodex: Color.FromArgb(0x10, 0xB9, 0x81),
         ToolDsh: Color.FromArgb(0xF5, 0x9E, 0x0B),
+        ToolClaudeCode: Color.FromArgb(0xFB, 0x71, 0x85),
         AccentThink: Color.FromArgb(0xA8, 0x55, 0xF7),
         CyanAccent: Color.FromArgb(0x22, 0xD3, 0xEE),
         CacheHigh: Color.FromArgb(0x34, 0xD3, 0x99),
@@ -150,6 +152,7 @@ public static class DarkPalette
         ToolAntigravity: Color.FromArgb(0x4F, 0x8C, 0xFF),
         ToolCodex: Color.FromArgb(0x10, 0xB9, 0x81),
         ToolDsh: Color.FromArgb(0xF5, 0x9E, 0x0B),
+        ToolClaudeCode: Color.FromArgb(0xFB, 0x71, 0x85),
         AccentThink: Color.FromArgb(0xC0, 0x84, 0xFC),
         CyanAccent: Color.FromArgb(0x22, 0xD3, 0xEE),
         CacheHigh: Color.FromArgb(0x34, 0xD3, 0x99),
@@ -204,6 +207,7 @@ public static class DarkPalette
         ToolAntigravity: Color.FromArgb(0x3B, 0x7A, 0xF0),
         ToolCodex: Color.FromArgb(0x0D, 0x94, 0x68),
         ToolDsh: Color.FromArgb(0xC2, 0x6D, 0x0E),
+        ToolClaudeCode: Color.FromArgb(0xE1, 0x1D, 0x48),
         AccentThink: Color.FromArgb(0x7C, 0x3A, 0xED),
         CyanAccent: Color.FromArgb(0x0E, 0x74, 0x90),
         CacheHigh: Color.FromArgb(0x04, 0x78, 0x57),
@@ -258,6 +262,7 @@ public static class DarkPalette
         ToolAntigravity: Color.FromArgb(0x60, 0xA5, 0xFA),
         ToolCodex: Color.FromArgb(0x2D, 0xD4, 0xBF),
         ToolDsh: Color.FromArgb(0xFB, 0xBF, 0x24),
+        ToolClaudeCode: Color.FromArgb(0xF4, 0x72, 0xB6),
         AccentThink: Color.FromArgb(0xC0, 0x84, 0xFC),
         CyanAccent: Color.FromArgb(0x38, 0xBD, 0xF8),
         CacheHigh: Color.FromArgb(0x34, 0xD3, 0x99),
@@ -312,6 +317,7 @@ public static class DarkPalette
         ToolAntigravity: Color.FromArgb(0x4F, 0x63, 0xD8),
         ToolCodex: Color.FromArgb(0x0F, 0x8A, 0x7B),
         ToolDsh: Color.FromArgb(0xC2, 0x6D, 0x1F),
+        ToolClaudeCode: Color.FromArgb(0xC9, 0x4A, 0x4A),
         AccentThink: Color.FromArgb(0x93, 0x33, 0xEA),
         CyanAccent: Color.FromArgb(0x0F, 0x8A, 0x7B),
         CacheHigh: Color.FromArgb(0x15, 0x80, 0x3D),
@@ -392,6 +398,7 @@ public static class DarkPalette
     public static Color ToolAntigravity => _current.ToolAntigravity;
     public static Color ToolCodex => _current.ToolCodex;
     public static Color ToolDsh => _current.ToolDsh;
+    public static Color ToolClaudeCode => _current.ToolClaudeCode;
     public static Color AccentThink => _current.AccentThink;
     public static Color CyanAccent => _current.CyanAccent;
 
@@ -461,6 +468,7 @@ public static class DarkPalette
         ToolSource.Antigravity => ToolAntigravity,
         ToolSource.Codex => ToolCodex,
         ToolSource.Dsh => ToolDsh,
+        ToolSource.ClaudeCode => ToolClaudeCode,
         _ => Accent
     };
 
@@ -469,6 +477,7 @@ public static class DarkPalette
         ToolSource.Antigravity => "AGY",
         ToolSource.Codex => "CDX",
         ToolSource.Dsh => "DSH",
+        ToolSource.ClaudeCode => "CLD",
         _ => "OTH"
     };
 
@@ -477,6 +486,7 @@ public static class DarkPalette
         ToolSource.Antigravity => "Antigravity",
         ToolSource.Codex => "Codex",
         ToolSource.Dsh => "dsh",
+        ToolSource.ClaudeCode => "Claude Code",
         _ => tool.ToString()
     };
 

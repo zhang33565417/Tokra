@@ -29,6 +29,8 @@ internal sealed class LocalUsageWatcher : IDisposable
 
         TryWatchDirectory(paths.AntigravityConversationsDir, "*.*", includeSubdirectories: false);
         TryWatchDirectory(paths.CodexSessionsDir, "*.jsonl", includeSubdirectories: true);
+        TryWatchDirectory(paths.ClaudeProjectsDir, "*.jsonl", includeSubdirectories: true);
+        TryWatchSingleFile(paths.ClaudeStatsCachePath);
         TryWatchSingleFile(paths.DshLedgerPath);
         TryWatchSingleFile(paths.MagpieUsagePath);
     }

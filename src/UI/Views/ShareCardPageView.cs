@@ -235,6 +235,7 @@ public sealed class ShareCardPageView : Panel
         long DshTokens,
         long CodexTokens,
         long AgyTokens,
+        long ClaudeCodeTokens,
         string DateStamp);
 
     public ShareCardPageView(ThemedToolTip sharedToolTip)
@@ -1171,6 +1172,7 @@ public sealed class ShareCardPageView : Panel
         long dsh = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Dsh)?.TotalTokens ?? 0;
         long cdx = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Codex)?.TotalTokens ?? 0;
         long agy = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Antigravity)?.TotalTokens ?? 0;
+        long claude = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.ClaudeCode)?.TotalTokens ?? 0;
 
         return new PosterRenderData(
             PeriodLabel: periodLabel,
@@ -1187,6 +1189,7 @@ public sealed class ShareCardPageView : Panel
             DshTokens: dsh,
             CodexTokens: cdx,
             AgyTokens: agy,
+            ClaudeCodeTokens: claude,
             DateStamp: DateTime.Now.ToString("yyyy-MM-dd"));
     }
 
@@ -2689,7 +2692,8 @@ public sealed class ShareCardPageView : Panel
             long dsh = data.DshTokens;
             long cdx = data.CodexTokens;
             long agy = data.AgyTokens;
-            long sum = dsh + cdx + agy;
+            long claude = data.ClaudeCodeTokens;
+            long sum = dsh + cdx + agy + claude;
 
             g.DrawString("工具基因 (Tool DNA)", lblFont, subBrush, new RectangleF(rect.X + padX, curY, DarkPalette.Sf(170f, dpi), DarkPalette.Sf(17f, dpi)), sfL);
 
@@ -2697,7 +2701,8 @@ public sealed class ShareCardPageView : Panel
             [
                 (Color.FromArgb(0xF5, 0x9E, 0x0B), Color.FromArgb(0xFD, 0xE0, 0x47), $"dsh {(sum > 0 ? dsh * 100.0 / sum : 0.0):0.0}%"),
                 (Color.FromArgb(0x10, 0xB9, 0x81), Color.FromArgb(0x6E, 0xE7, 0xB7), $"Codex {(sum > 0 ? cdx * 100.0 / sum : 0.0):0.0}%"),
-                (Color.FromArgb(0x3B, 0x82, 0xF6), Color.FromArgb(0x38, 0xBD, 0xF8), $"AGY {(sum > 0 ? agy * 100.0 / sum : 0.0):0.0}%")
+                (Color.FromArgb(0x3B, 0x82, 0xF6), Color.FromArgb(0x38, 0xBD, 0xF8), $"AGY {(sum > 0 ? agy * 100.0 / sum : 0.0):0.0}%"),
+                (Color.FromArgb(0xFB, 0x71, 0x85), Color.FromArgb(0xFD, 0xA4, 0xAF), $"Claude {(sum > 0 ? claude * 100.0 / sum : 0.0):0.0}%")
             ];
             float dnaDot = DarkPalette.Sf(6.5f, dpi);
             float dnaDotGap = DarkPalette.Sf(4.5f, dpi);
@@ -2745,7 +2750,8 @@ public sealed class ShareCardPageView : Panel
                 [
                     (Color.FromArgb(0xF5, 0x9E, 0x0B), Color.FromArgb(0xFD, 0xE0, 0x47), dsh),
                     (Color.FromArgb(0x10, 0xB9, 0x81), Color.FromArgb(0x6E, 0xE7, 0xB7), cdx),
-                    (Color.FromArgb(0x3B, 0x82, 0xF6), Color.FromArgb(0x38, 0xBD, 0xF8), agy)
+                    (Color.FromArgb(0x3B, 0x82, 0xF6), Color.FromArgb(0x38, 0xBD, 0xF8), agy),
+                    (Color.FromArgb(0xFB, 0x71, 0x85), Color.FromArgb(0xFD, 0xA4, 0xAF), claude)
                 ];
                 var active = segs.Where(s => s.Val > 0).ToArray();
                 float gap = active.Length > 1 ? DarkPalette.Sf(2.5f, dpi) : 0f;

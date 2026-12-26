@@ -1809,23 +1809,25 @@ public sealed class FloatingCapsuleForm : Form
         Color c1 = DarkPalette.ToolAntigravity;
         Color c2 = DarkPalette.ToolCodex;
         Color c3 = DarkPalette.ToolDsh;
+        Color c4 = DarkPalette.ToolClaudeCode;
 
         if (_pulseStrength > 0.05f)
         {
             c1 = HudLayoutMath.LerpColor(c1, Color.White, _pulseStrength * 0.45f);
             c2 = HudLayoutMath.LerpColor(c2, Color.White, _pulseStrength * 0.45f);
             c3 = HudLayoutMath.LerpColor(c3, Color.White, _pulseStrength * 0.45f);
+            c4 = HudLayoutMath.LerpColor(c4, Color.White, _pulseStrength * 0.45f);
         }
 
         PointF pStart = vertical ? new PointF(rect.X, rect.Top) : new PointF(rect.Left, rect.Y);
         PointF pEnd = vertical ? new PointF(rect.X, rect.Bottom) : new PointF(rect.Right, rect.Y);
 
-        using (var grad = new LinearGradientBrush(pStart, pEnd, c1, c3))
+        using (var grad = new LinearGradientBrush(pStart, pEnd, c1, c4))
         {
             grad.InterpolationColors = new ColorBlend
             {
-                Colors = [c1, c2, c3],
-                Positions = [0f, 0.5f, 1f]
+                Colors = [c1, c2, c3, c4],
+                Positions = [0f, 0.34f, 0.68f, 1f]
             };
             g.FillPath(grad, path);
         }
@@ -2322,7 +2324,8 @@ public sealed class FloatingCapsuleForm : Form
         long agyTokens,
         long cdxTokens,
         long dshTokens,
-        int dpi)
+        int dpi,
+        long claudeCodeTokens = 0)
     {
         float radius = barRect.Height * 0.5f;
         using (var trackBrush = new SolidBrush(DarkPalette.TrackBg))
@@ -2330,7 +2333,7 @@ public sealed class FloatingCapsuleForm : Form
             DarkPalette.FillRoundedRect(g, trackBrush, barRect, radius);
         }
 
-        long sum = agyTokens + cdxTokens + dshTokens;
+        long sum = agyTokens + cdxTokens + dshTokens + claudeCodeTokens;
         if (sum <= 0 || barRect.Width <= 1f)
         {
             return;
@@ -2340,7 +2343,8 @@ public sealed class FloatingCapsuleForm : Form
         [
             (DarkPalette.ToolAntigravity, agyTokens),
             (DarkPalette.ToolCodex, cdxTokens),
-            (DarkPalette.ToolDsh, dshTokens)
+            (DarkPalette.ToolDsh, dshTokens),
+            (DarkPalette.ToolClaudeCode, claudeCodeTokens)
         ];
 
         var active = rawSegments.Where(s => s.Value > 0).ToArray();

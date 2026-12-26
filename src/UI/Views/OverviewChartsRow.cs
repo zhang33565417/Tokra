@@ -616,7 +616,7 @@ public sealed class OverviewChartsRow : Panel
                     continue;
                 }
 
-                PaintSingleStackedColumn(g, x, barW, drawH, rad, scaleMax, item.AntigravityTokens, item.CodexTokens, item.DshTokens, dpi);
+                PaintSingleStackedColumn(g, x, barW, drawH, rad, scaleMax, item.AntigravityTokens, item.CodexTokens, item.DshTokens, item.ClaudeCodeTokens, dpi);
             }
         }
 
@@ -723,7 +723,7 @@ public sealed class OverviewChartsRow : Panel
                     continue;
                 }
 
-                PaintSingleStackedColumn(g, x, barW, drawH, rad, scaleMax, item.AntigravityTokens, item.CodexTokens, item.DshTokens, dpi);
+                PaintSingleStackedColumn(g, x, barW, drawH, rad, scaleMax, item.AntigravityTokens, item.CodexTokens, item.DshTokens, item.ClaudeCodeTokens, dpi);
             }
         }
 
@@ -737,20 +737,23 @@ public sealed class OverviewChartsRow : Panel
             long agyTokens,
             long cdxTokens,
             long dshTokens,
+            long claudeTokens,
             int dpi)
         {
             float minVis = DarkPalette.Sf(2.8f, dpi);
             float hAgy = agyTokens > 0 ? Math.Max(minVis, (float)(agyTokens / scaleMax) * drawH) : 0f;
             float hCdx = cdxTokens > 0 ? Math.Max(minVis, (float)(cdxTokens / scaleMax) * drawH) : 0f;
             float hDsh = dshTokens > 0 ? Math.Max(minVis, (float)(dshTokens / scaleMax) * drawH) : 0f;
+            float hCld = claudeTokens > 0 ? Math.Max(minVis, (float)(claudeTokens / scaleMax) * drawH) : 0f;
 
-            float sumH = hAgy + hCdx + hDsh;
+            float sumH = hAgy + hCdx + hDsh + hCld;
             if (sumH > drawH && sumH > 0f)
             {
                 float sc = drawH / sumH;
                 hAgy *= sc;
                 hCdx *= sc;
                 hDsh *= sc;
+                hCld *= sc;
             }
 
             float curBottom = _plotRect.Bottom;
@@ -774,6 +777,14 @@ public sealed class OverviewChartsRow : Panel
             {
                 var r = new RectangleF(x, curBottom - hDsh, barW, hDsh);
                 using var b = new SolidBrush(DarkPalette.ToolDsh);
+                DarkPalette.FillRoundedRect(g, b, r, rad);
+                curBottom -= hDsh;
+            }
+
+            if (hCld > 0.6f)
+            {
+                var r = new RectangleF(x, curBottom - hCld, barW, hCld);
+                using var b = new SolidBrush(DarkPalette.ToolClaudeCode);
                 DarkPalette.FillRoundedRect(g, b, r, rad);
             }
         }
@@ -813,10 +824,11 @@ public sealed class OverviewChartsRow : Panel
             }
             else
             {
-                // 与顶栏筛选顺序统一：AGY -> Codex -> dsh
+                // 与顶栏筛选顺序统一：AGY -> Codex -> dsh -> Claude
                 curX = DrawLegendItem(g, curX, footerY, footerH, dotD, DarkPalette.ToolAntigravity, "AGY", font, secBrush, sfL, dpi, circle: false);
                 curX = DrawLegendItem(g, curX, footerY, footerH, dotD, DarkPalette.ToolCodex, "Codex", font, secBrush, sfL, dpi, circle: false);
                 curX = DrawLegendItem(g, curX, footerY, footerH, dotD, DarkPalette.ToolDsh, "dsh", font, secBrush, sfL, dpi, circle: false);
+                curX = DrawLegendItem(g, curX, footerY, footerH, dotD, DarkPalette.ToolClaudeCode, "Claude", font, secBrush, sfL, dpi, circle: false);
             }
 
             long unknownTokens = _snapshot?.Analytics?.UnknownHourTokens ?? 0;
@@ -901,7 +913,8 @@ public sealed class OverviewChartsRow : Panel
                 + $"总计：{TokenAggregatorService.FormatTokens(dData.TotalTokens, _unitMode)}（{dData.Calls:N0} 次）\n"
                 + $"AGY：{TokenAggregatorService.FormatTokens(dData.AntigravityTokens, _unitMode)}\n"
                 + $"Codex：{TokenAggregatorService.FormatTokens(dData.CodexTokens, _unitMode)}\n"
-                + $"dsh：{TokenAggregatorService.FormatTokens(dData.DshTokens, _unitMode)}";
+                + $"dsh：{TokenAggregatorService.FormatTokens(dData.DshTokens, _unitMode)}\n"
+                + $"Claude Code：{TokenAggregatorService.FormatTokens(dData.ClaudeCodeTokens, _unitMode)}";
         }
 
         private string BuildHourTipText(HourlyBucketSummary hData)
@@ -920,7 +933,8 @@ public sealed class OverviewChartsRow : Panel
                 + $"总计：{TokenAggregatorService.FormatTokens(hData.TotalTokens, _unitMode)}（{hData.Calls:N0} 次）\n"
                 + $"AGY：{TokenAggregatorService.FormatTokens(hData.AntigravityTokens, _unitMode)}\n"
                 + $"Codex：{TokenAggregatorService.FormatTokens(hData.CodexTokens, _unitMode)}\n"
-                + $"dsh：{TokenAggregatorService.FormatTokens(hData.DshTokens, _unitMode)}";
+                + $"dsh：{TokenAggregatorService.FormatTokens(hData.DshTokens, _unitMode)}\n"
+                + $"Claude Code：{TokenAggregatorService.FormatTokens(hData.ClaudeCodeTokens, _unitMode)}";
         }
     }
 
@@ -1068,16 +1082,18 @@ public sealed class OverviewChartsRow : Panel
                 g.DrawString("动态监听", mutFont, mutBrush, new RectangleF(card.Right - padX - DarkPalette.Sf(64f, dpi), topY, DarkPalette.Sf(64f, dpi), DarkPalette.Sf(19f, dpi)), sfR);
             }
 
-            // 中上：Donut 环形图 + 右侧三工具图例
+            // 中上：Donut 环形图 + 右侧四工具图例
             long dshVal = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Dsh)?.TotalTokens ?? 0;
             long cdxVal = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Codex)?.TotalTokens ?? 0;
             long agyVal = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Antigravity)?.TotalTokens ?? 0;
+            long claudeVal = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.ClaudeCode)?.TotalTokens ?? 0;
 
             var slices = new (string Label, long Val, Color Color)[]
             {
                 ("dsh", dshVal, DarkPalette.ToolDsh),
                 ("Codex", cdxVal, DarkPalette.ToolCodex),
-                ("AGY", agyVal, DarkPalette.ToolAntigravity)
+                ("AGY", agyVal, DarkPalette.ToolAntigravity),
+                ("Claude", claudeVal, DarkPalette.ToolClaudeCode)
             }.OrderByDescending(x => x.Val).ToArray();
 
             long total = slices.Sum(x => x.Val);
@@ -1119,12 +1135,12 @@ public sealed class OverviewChartsRow : Panel
                 g.DrawString(topLabel, mainFont, priBrush, new RectangleF(donutX, donutY + donutD * 0.48f, donutD, DarkPalette.Sf(18f, dpi)), sfC);
             }
 
-            // 环形图右侧 3 行图例
+            // 环形图右侧 4 行图例
             float legX = donutX + donutD + DarkPalette.Sf(20f, dpi);
             float legW = Math.Max(60f, card.Right - padX - legX);
-            float legRowH = DarkPalette.Sf(24f, dpi);
-            float legStartY = donutY + (donutD - legRowH * 3f) * 0.5f;
-            float dotD = DarkPalette.Sf(8f, dpi);
+            float legRowH = DarkPalette.Sf(22f, dpi);
+            float legStartY = donutY + (donutD - legRowH * slices.Length) * 0.5f;
+            float dotD = DarkPalette.Sf(7.5f, dpi);
 
             using (var nameFont = DarkPalette.CreateUiPixelFont(11.3f, dpi, FontStyle.Regular))
             using (var pctFont = DarkPalette.CreateUiPixelFont(11.3f, dpi, FontStyle.Bold))

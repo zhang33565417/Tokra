@@ -22,12 +22,14 @@ public sealed class TokenAggregatorService
     {
         ToolSource.Antigravity,
         ToolSource.Codex,
-        ToolSource.Dsh
+        ToolSource.Dsh,
+        ToolSource.ClaudeCode
     };
 
     private readonly AntigravityCollector _antigravityCollector;
     private readonly CodexCollector _codexCollector;
     private readonly DshMagpieCollector _dshMagpieCollector;
+    private readonly ClaudeCodeCollector _claudeCodeCollector;
     private readonly CollectorIndexCache? _indexCache;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
@@ -62,6 +64,13 @@ public sealed class TokenAggregatorService
             effectivePaths.DshLedgerPath,
             effectivePaths.MagpieUsagePath,
             indexCache);
+        _claudeCodeCollector = new ClaudeCodeCollector(
+            effectivePaths.ClaudeProjectsDir,
+            effectivePaths.ClaudeSessionsDir,
+            effectivePaths.ClaudeHistoryPath,
+            effectivePaths.ClaudeStatsCachePath,
+            effectivePaths.MagpieUsagePath,
+            indexCache);
 
         _dataset = new CachedDataset(
             Events: Array.Empty<UsageEvent>(),
@@ -88,8 +97,9 @@ public sealed class TokenAggregatorService
             var agTask = Task.Run(() => _antigravityCollector.Collect(cancellationToken), cancellationToken);
             var codexTask = Task.Run(() => _codexCollector.Collect(cancellationToken), cancellationToken);
             var dshTask = Task.Run(() => _dshMagpieCollector.Collect(cancellationToken), cancellationToken);
+            var claudeTask = Task.Run(() => _claudeCodeCollector.Collect(cancellationToken), cancellationToken);
 
-            var results = await Task.WhenAll(agTask, codexTask, dshTask).ConfigureAwait(false);
+            var results = await Task.WhenAll(agTask, codexTask, dshTask, claudeTask).ConfigureAwait(false);
             sw.Stop();
 
             int totalEventCount = 0;
@@ -139,7 +149,8 @@ public sealed class TokenAggregatorService
             LastRefreshHadHeavyParse =
                 _antigravityCollector.LastRunHadHeavyParse ||
                 _codexCollector.LastRunHadHeavyParse ||
-                _dshMagpieCollector.LastRunHadHeavyParse;
+                _dshMagpieCollector.LastRunHadHeavyParse ||
+                _claudeCodeCollector.LastRunHadHeavyParse;
             _indexCache?.Flush(forceImmediate: false);
             return BuildSnapshot(newDataset, range, toolFilter, nowOverride: null);
         }
@@ -285,6 +296,7 @@ public sealed class TokenAggregatorService
         long rolling5hAgy = 0;
         long rolling5hCodex = 0;
         long rolling5hDsh = 0;
+        long rolling5hClaude = 0;
         long currentHourTokens = 0;
         long prevHourTokens = 0;
 
@@ -351,6 +363,7 @@ public sealed class TokenAggregatorService
                         case ToolSource.Antigravity: rolling5hAgy += evTotalTokens; break;
                         case ToolSource.Codex: rolling5hCodex += evTotalTokens; break;
                         case ToolSource.Dsh: rolling5hDsh += evTotalTokens; break;
+                        case ToolSource.ClaudeCode: rolling5hClaude += evTotalTokens; break;
                     }
                 }
 
@@ -507,7 +520,8 @@ public sealed class TokenAggregatorService
                 ReasoningTokens: ha.Reasoning,
                 AntigravityTokens: ha.AgyTokens,
                 CodexTokens: ha.CodexTokens,
-                DshTokens: ha.DshTokens);
+                DshTokens: ha.DshTokens,
+                ClaudeCodeTokens: ha.ClaudeCodeTokens);
             byHour[h] = summary;
 
             if (summary.TotalTokens > peakHourTokens)
@@ -584,6 +598,7 @@ public sealed class TokenAggregatorService
             toolAccum[ToolSource.Antigravity].TotalTokens,
             toolAccum[ToolSource.Codex].TotalTokens,
             toolAccum[ToolSource.Dsh].TotalTokens,
+            toolAccum[ToolSource.ClaudeCode].TotalTokens,
             out var projects,
             out var recentSessions,
             out int bloatedSessionCount);
@@ -612,7 +627,8 @@ public sealed class TokenAggregatorService
             RecentSessions: recentSessions,
             BloatedSessionCount: bloatedSessionCount,
             LastActivityTool: globalLastActivityTool,
-            LastActivityModelName: globalLastActivityModel);
+            LastActivityModelName: globalLastActivityModel,
+            Rolling5HourClaudeCodeTokens: rolling5hClaude);
 
         return new TokenSnapshot(
             Range: range,
@@ -651,7 +667,8 @@ public sealed class TokenAggregatorService
                 CodexTokens: d.CodexTokens,
                 DshTokens: d.DshTokens,
                 EstimatedCostUsd: d.EstCostUsd,
-                CacheSavedUsd: d.CacheSavedUsd));
+                CacheSavedUsd: d.CacheSavedUsd,
+                ClaudeCodeTokens: d.ClaudeCodeTokens));
         }
 
         list.Sort(static (a, b) => a.DateYmd.CompareTo(b.DateYmd));
@@ -761,6 +778,7 @@ public sealed class TokenAggregatorService
         long scopeAgyTokens,
         long scopeCodexTokens,
         long scopeDshTokens,
+        long scopeClaudeTokens,
         out List<ProjectSummary> projects,
         out List<SessionSummary> recentSessions,
         out int bloatedSessionCount)
@@ -781,6 +799,7 @@ public sealed class TokenAggregatorService
         long attrAgy = 0;
         long attrCodex = 0;
         long attrDsh = 0;
+        long attrClaude = 0;
         double attrEstCost = 0.0;
         double attrCacheSaved = 0.0;
 
@@ -916,6 +935,7 @@ public sealed class TokenAggregatorService
                     case ToolSource.Antigravity: attrAgy += sessTotal; break;
                     case ToolSource.Codex: attrCodex += sessTotal; break;
                     case ToolSource.Dsh: attrDsh += sessTotal; break;
+                    case ToolSource.ClaudeCode: attrClaude += sessTotal; break;
                 }
             }
         }
@@ -941,7 +961,8 @@ public sealed class TokenAggregatorService
                 EstimatedCostUsd: p.EstCostUsd,
                 CacheSavedUsd: p.CacheSavedUsd,
                 SessionCount: p.SessionCount,
-                IsUnattributed: false));
+                IsUnattributed: false,
+                ClaudeCodeTokens: p.ClaudeCodeTokens));
         }
 
         long remUncached = Math.Max(0L, scopeUncached - attrUncached);
@@ -955,14 +976,14 @@ public sealed class TokenAggregatorService
             long remAgy = Math.Max(0L, scopeAgyTokens - attrAgy);
             long remCodex = Math.Max(0L, scopeCodexTokens - attrCodex);
             long remDsh = Math.Max(0L, scopeDshTokens - attrDsh);
+            long remClaude = Math.Max(0L, scopeClaudeTokens - attrClaude);
             long remCalls = Math.Max(1L, scopeTotalCalls - attrCalls);
             double remCost = Math.Max(0.0, scopeEstCostUsd - attrEstCost);
             double remSaved = Math.Max(0.0, scopeCacheSavedUsd - attrCacheSaved);
 
-            bool dshOnly = remDsh > 0 && remAgy == 0 && remCodex == 0;
-            ToolSource dom = (remDsh >= remAgy && remDsh >= remCodex)
-                ? ToolSource.Dsh
-                : (remAgy >= remCodex ? ToolSource.Antigravity : ToolSource.Codex);
+            bool dshOnly = remDsh > 0 && remAgy == 0 && remCodex == 0 && remClaude == 0;
+            bool claudeOnly = remClaude > 0 && remAgy == 0 && remCodex == 0 && remDsh == 0;
+            ToolSource dom = ResolveDominantTool(remAgy, remCodex, remDsh, remClaude);
 
             int unattrSessionCount = 0;
             for (int i = 0; i < sessionList.Count; i++)
@@ -974,9 +995,13 @@ public sealed class TokenAggregatorService
             }
 
             projects.Add(new ProjectSummary(
-                ProjectName: dshOnly ? "dsh 代理与直连" : "未关联工作区 / 其他",
+                ProjectName: dshOnly
+                    ? "dsh 代理与直连"
+                    : (claudeOnly ? "Claude Code 历史与路由" : "未关联工作区 / 其他"),
                 WorkspacePath: string.Empty,
-                DisplayPath: dshOnly ? "Magpie 路由 · Ledger 日汇总" : "dsh 代理与无目录标记的会话",
+                DisplayPath: dshOnly
+                    ? "Magpie 路由 · Ledger 日汇总"
+                    : (claudeOnly ? "Magpie 路由 · stats-cache 历史汇总" : "代理路由与无目录标记的会话"),
                 DominantTool: dom,
                 AntigravityTokens: remAgy,
                 CodexTokens: remCodex,
@@ -989,7 +1014,8 @@ public sealed class TokenAggregatorService
                 EstimatedCostUsd: remCost,
                 CacheSavedUsd: remSaved,
                 SessionCount: unattrSessionCount,
-                IsUnattributed: true));
+                IsUnattributed: true,
+                ClaudeCodeTokens: remClaude));
         }
 
         projects.Sort(static (a, b) =>
@@ -1025,6 +1051,16 @@ public sealed class TokenAggregatorService
         recentSessions = sessionList;
     }
 
+    private static ToolSource ResolveDominantTool(long agy, long codex, long dsh, long claude)
+    {
+        ToolSource best = ToolSource.Antigravity;
+        long bestVal = agy;
+        if (codex > bestVal) { bestVal = codex; best = ToolSource.Codex; }
+        if (dsh > bestVal) { bestVal = dsh; best = ToolSource.Dsh; }
+        if (claude > bestVal) { best = ToolSource.ClaudeCode; }
+        return best;
+    }
+
     private sealed class ProjectAcc
     {
         public string WorkspacePath { get; }
@@ -1036,6 +1072,7 @@ public sealed class TokenAggregatorService
         public long AgyTokens;
         public long CodexTokens;
         public long DshTokens;
+        public long ClaudeCodeTokens;
         public double EstCostUsd;
         public double CacheSavedUsd;
         public int SessionCount;
@@ -1045,10 +1082,7 @@ public sealed class TokenAggregatorService
             WorkspacePath = workspacePath;
         }
 
-        public ToolSource DominantTool =>
-            (AgyTokens >= CodexTokens && AgyTokens >= DshTokens)
-                ? ToolSource.Antigravity
-                : (CodexTokens >= DshTokens ? ToolSource.Codex : ToolSource.Dsh);
+        public ToolSource DominantTool => ResolveDominantTool(AgyTokens, CodexTokens, DshTokens, ClaudeCodeTokens);
 
         public void Add(
             ToolSource tool,
@@ -1075,6 +1109,7 @@ public sealed class TokenAggregatorService
                 case ToolSource.Antigravity: AgyTokens += total; break;
                 case ToolSource.Codex: CodexTokens += total; break;
                 case ToolSource.Dsh: DshTokens += total; break;
+                case ToolSource.ClaudeCode: ClaudeCodeTokens += total; break;
             }
         }
     }
@@ -1119,6 +1154,7 @@ public sealed class TokenAggregatorService
         public long AgyTokens;
         public long CodexTokens;
         public long DshTokens;
+        public long ClaudeCodeTokens;
 
         public void Add(ToolSource tool, long calls, long uncached, long cacheRead, long cacheWrite, long output, long reasoning)
         {
@@ -1134,6 +1170,7 @@ public sealed class TokenAggregatorService
                 case ToolSource.Antigravity: AgyTokens += total; break;
                 case ToolSource.Codex: CodexTokens += total; break;
                 case ToolSource.Dsh: DshTokens += total; break;
+                case ToolSource.ClaudeCode: ClaudeCodeTokens += total; break;
             }
         }
     }
@@ -1150,6 +1187,7 @@ public sealed class TokenAggregatorService
         public long AgyTokens;
         public long CodexTokens;
         public long DshTokens;
+        public long ClaudeCodeTokens;
         public double EstCostUsd;
         public double CacheSavedUsd;
 
@@ -1183,6 +1221,7 @@ public sealed class TokenAggregatorService
                 case ToolSource.Antigravity: AgyTokens += total; break;
                 case ToolSource.Codex: CodexTokens += total; break;
                 case ToolSource.Dsh: DshTokens += total; break;
+                case ToolSource.ClaudeCode: ClaudeCodeTokens += total; break;
             }
         }
     }

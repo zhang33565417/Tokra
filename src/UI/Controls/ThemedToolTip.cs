@@ -885,6 +885,11 @@ public sealed class ThemedToolTip : IDisposable
                 return DarkPalette.ToolDsh;
             }
 
+            if (key.Contains("Claude", StringComparison.OrdinalIgnoreCase) || string.Equals(key, "CLD", StringComparison.OrdinalIgnoreCase))
+            {
+                return DarkPalette.ToolClaudeCode;
+            }
+
             return null;
         }
 

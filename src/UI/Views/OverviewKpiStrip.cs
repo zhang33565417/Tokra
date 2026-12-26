@@ -281,6 +281,7 @@ public sealed class OverviewKpiStrip : Panel
         private long _agy;
         private long _codex;
         private long _dsh;
+        private long _claude;
         private double[] _sparkPoints = [];
 
         public TotalTokensKpiCard(ThemedToolTip tip) : base(tip) { }
@@ -291,7 +292,7 @@ public sealed class OverviewKpiStrip : Panel
             {
                 _heroText = "--";
                 _callsBadge = "暂无数据";
-                _agy = _codex = _dsh = 0;
+                _agy = _codex = _dsh = _claude = 0;
                 _sparkPoints = [];
                 Invalidate();
                 return;
@@ -302,13 +303,14 @@ public sealed class OverviewKpiStrip : Panel
             _agy = snap.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Antigravity)?.TotalTokens ?? 0;
             _codex = snap.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Codex)?.TotalTokens ?? 0;
             _dsh = snap.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Dsh)?.TotalTokens ?? 0;
+            _claude = snap.ByTool.FirstOrDefault(t => t.Tool == ToolSource.ClaudeCode)?.TotalTokens ?? 0;
 
             _sparkPoints = ExtractSparklinePoints(snap);
 
             SharedToolTip.SetToolTip(
                 this,
                 $"总消耗：{snap.TotalTokens:N0} tokens（{snap.TotalCalls:N0} 次调用）\n" +
-                $"Antigravity：{_agy:N0}\nCodex：{_codex:N0}\ndsh：{_dsh:N0}");
+                $"Antigravity：{_agy:N0}\nCodex：{_codex:N0}\ndsh：{_dsh:N0}\nClaude Code：{_claude:N0}");
             Invalidate();
         }
 
@@ -380,43 +382,61 @@ public sealed class OverviewKpiStrip : Panel
                 PaintSparkline(g, sparkRect, _sparkPoints, DarkPalette.Accent, dpi);
             }
 
-            // 底部：三工具分段进度条 + 百分比图例
+            // 底部：四工具分段进度条 + 响应式百分比图例
             float barH = DarkPalette.Sf(6.5f, dpi);
             var barRect = new RectangleF(card.X + padX, card.Bottom - DarkPalette.Sf(36f, dpi), contentW, barH);
             PaintSegmentedBar(g, barRect,
             [
                 (DarkPalette.ToolAntigravity, _agy),
                 (DarkPalette.ToolCodex, _codex),
-                (DarkPalette.ToolDsh, _dsh)
+                (DarkPalette.ToolDsh, _dsh),
+                (DarkPalette.ToolClaudeCode, _claude)
             ], dpi);
 
-            long sum = _agy + _codex + _dsh;
-            double pA = sum > 0 ? _agy * 100.0 / sum : 0.0;
-            double pC = sum > 0 ? _codex * 100.0 / sum : 0.0;
-            double pD = sum > 0 ? _dsh * 100.0 / sum : 0.0;
+            long sum = _agy + _codex + _dsh + _claude;
+            (Color Color, string FullName, string ShortName, long Val)[] allTools =
+            [
+                (DarkPalette.ToolAntigravity, "AGY", "AGY", _agy),
+                (DarkPalette.ToolCodex, "Codex", "CDX", _codex),
+                (DarkPalette.ToolDsh, "dsh", "dsh", _dsh),
+                (DarkPalette.ToolClaudeCode, "Claude", "CLD", _claude)
+            ];
+
+            var visibleTools = sum > 0
+                ? allTools.Where(t => t.Val > 0).ToArray()
+                : allTools;
+            if (visibleTools.Length == 0)
+            {
+                visibleTools = allTools;
+            }
 
             float legY = card.Bottom - DarkPalette.Sf(23f, dpi);
             float legH = DarkPalette.Sf(14f, dpi);
-            float dotD = DarkPalette.Sf(5.2f, dpi);
+            float dotD = DarkPalette.Sf(visibleTools.Length >= 4 ? 4.8f : 5.2f, dpi);
+            float slotW = contentW / visibleTools.Length;
+            bool compactLegend = visibleTools.Length >= 4 && slotW < DarkPalette.Sf(72f, dpi);
 
-            (Color Color, string Text)[] items =
-            [
-                (DarkPalette.ToolAntigravity, $"AGY {pA:0.0}%"),
-                (DarkPalette.ToolCodex, $"Codex {pC:0.0}%"),
-                (DarkPalette.ToolDsh, $"dsh {pD:0.0}%")
-            ];
-
-            using var legFont = DarkPalette.CreateUiPixelFont(9.6f, dpi, FontStyle.Regular);
+            using var legFont = DarkPalette.CreateUiPixelFont(compactLegend ? 8.8f : 9.6f, dpi, FontStyle.Regular);
             using var legBrush = new SolidBrush(DarkPalette.TextMuted);
-            using var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-
-            float slotW = contentW / 3f;
-            for (int i = 0; i < 3; i++)
+            using var sf = new StringFormat(StringFormat.GenericTypographic)
             {
+                Alignment = StringAlignment.Near,
+                LineAlignment = StringAlignment.Center,
+                Trimming = StringTrimming.EllipsisCharacter,
+                FormatFlags = StringFormatFlags.NoWrap
+            };
+
+            for (int i = 0; i < visibleTools.Length; i++)
+            {
+                var item = visibleTools[i];
+                double pct = sum > 0 ? item.Val * 100.0 / sum : 0.0;
+                string label = compactLegend
+                    ? $"{item.ShortName} {pct:0}%"
+                    : $"{item.FullName} {pct:0.0}%";
                 float sx = card.X + padX + i * slotW;
-                using var db = new SolidBrush(items[i].Color);
+                using var db = new SolidBrush(item.Color);
                 g.FillEllipse(db, sx, legY + (legH - dotD) * 0.5f, dotD, dotD);
-                g.DrawString(items[i].Text, legFont, legBrush, new RectangleF(sx + dotD + DarkPalette.Sf(3.5f, dpi), legY, Math.Max(10f, slotW - dotD - DarkPalette.Sf(4f, dpi)), legH), sf);
+                g.DrawString(label, legFont, legBrush, new RectangleF(sx + dotD + DarkPalette.Sf(3f, dpi), legY, Math.Max(10f, slotW - dotD - DarkPalette.Sf(3.5f, dpi)), legH), sf);
             }
         }
 

@@ -460,9 +460,9 @@ internal static class Program
         [
             "立即刷新本地日志 (F5)",
             $"切换主题：{DarkPalette.Current.FullLabel}",
-            $"总消耗：{snap.TotalTokens:N0} tokens（{snap.TotalCalls:N0} 次调用）\nAntigravity：94,350,200\nCodex：67,920,100\ndsh：106,430,800",
+            $"总消耗：{snap.TotalTokens:N0} tokens（{snap.TotalCalls:N0} 次调用）\nAntigravity：94,350,200\nCodex：67,920,100\ndsh：106,430,800\nClaude Code：28,540,600",
             $"Tokra\n路径：D:\\Workspace\\Tokra\\submodules\\telemetry-core\n累计消耗：128,450,000 tokens（842 次调用）\n缓存命中率：94.6% · 估算 $34.18\n工具分布：Antigravity 82.1万 · Codex 46.3万\n点击卡片可筛选下方对应工作区会话",
-            $"今日总消耗：{snap.TotalTokens:N0} tokens（{snap.TotalCalls:N0} 次调用）\nPrompt Cache 命中率：{TokenAggregatorService.FormatPercent(snap.CacheHitRate)} · 估算 {ModelPricingService.FormatUsd(snap.EstimatedCostUsd)}\n────\nAntigravity：94,350,200（412 次 · 缓存 95.8%）\nCodex：67,920,100（238 次 · 缓存 94.2%）\ndsh：106,430,800（743 次 · 缓存 94.7%）\n左键展开仪表盘 · 拖拽吸边 · 点 × 隐藏 · 右键菜单"
+            $"今日总消耗：{snap.TotalTokens:N0} tokens（{snap.TotalCalls:N0} 次调用）\nPrompt Cache 命中率：{TokenAggregatorService.FormatPercent(snap.CacheHitRate)} · 估算 {ModelPricingService.FormatUsd(snap.EstimatedCostUsd)}\n────\nAntigravity：94,350,200（412 次 · 缓存 95.8%）\nCodex：67,920,100（238 次 · 缓存 94.2%）\ndsh：106,430,800（743 次 · 缓存 94.7%）\nClaude Code：28,540,600（156 次 · 缓存 91.5%）\n左键展开仪表盘 · 拖拽吸边 · 点 × 隐藏 · 右键菜单"
         ];
 
         var cards = new List<Bitmap>(samples.Length);
@@ -590,9 +590,9 @@ internal static class Program
             errors.Add($"{label}: ReasoningShare 非法 ({snap.ReasoningShare})");
         }
 
-        if (snap.ByTool.Count != 3)
+        if (snap.ByTool.Count != 4)
         {
-            errors.Add($"{label}: ByTool 应包含 3 个工具，实际 {snap.ByTool.Count}");
+            errors.Add($"{label}: ByTool 应包含 4 个工具，实际 {snap.ByTool.Count}");
         }
 
         foreach (ToolSummary t in snap.ByTool)

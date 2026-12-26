@@ -10,7 +10,8 @@ public enum ToolSource
 {
     Antigravity,
     Codex,
-    Dsh
+    Dsh,
+    ClaudeCode
 }
 
 public enum TimeRangePreset
@@ -126,7 +127,8 @@ public sealed record HourlyBucketSummary(
     long ReasoningTokens,
     long AntigravityTokens,
     long CodexTokens,
-    long DshTokens)
+    long DshTokens,
+    long ClaudeCodeTokens = 0)
 {
     public long TotalInputTokens => UncachedInputTokens + CacheReadTokens + CacheWriteTokens;
     public long TotalTokens => TotalInputTokens + OutputTokens;
@@ -146,17 +148,30 @@ public sealed record DailyBucketSummary(
     long CodexTokens,
     long DshTokens,
     double EstimatedCostUsd,
-    double CacheSavedUsd)
+    double CacheSavedUsd,
+    long ClaudeCodeTokens = 0)
 {
     public long TotalInputTokens => UncachedInputTokens + CacheReadTokens + CacheWriteTokens;
     public long TotalTokens => TotalInputTokens + OutputTokens;
     public double CacheHitRate => TotalInputTokens > 0 ? (double)CacheReadTokens / TotalInputTokens : 0.0;
 
-    public ToolSource? DominantTool => TotalTokens <= 0
-        ? null
-        : (AntigravityTokens >= CodexTokens && AntigravityTokens >= DshTokens)
-            ? ToolSource.Antigravity
-            : (CodexTokens >= DshTokens ? ToolSource.Codex : ToolSource.Dsh);
+    public ToolSource? DominantTool
+    {
+        get
+        {
+            if (TotalTokens <= 0)
+            {
+                return null;
+            }
+
+            ToolSource best = ToolSource.Antigravity;
+            long bestVal = AntigravityTokens;
+            if (CodexTokens > bestVal) { bestVal = CodexTokens; best = ToolSource.Codex; }
+            if (DshTokens > bestVal) { bestVal = DshTokens; best = ToolSource.Dsh; }
+            if (ClaudeCodeTokens > bestVal) { best = ToolSource.ClaudeCode; }
+            return best;
+        }
+    }
 }
 
 public sealed record SessionSummary(
@@ -204,7 +219,8 @@ public sealed record ProjectSummary(
     double EstimatedCostUsd,
     double CacheSavedUsd,
     int SessionCount,
-    bool IsUnattributed = false)
+    bool IsUnattributed = false,
+    long ClaudeCodeTokens = 0)
 {
     public long TotalInputTokens => UncachedInputTokens + CacheReadTokens + CacheWriteTokens;
     public long TotalTokens => TotalInputTokens + OutputTokens;
@@ -236,7 +252,8 @@ public sealed record AnalyticsSummary(
     IReadOnlyList<SessionSummary>? RecentSessions = null,
     int BloatedSessionCount = 0,
     ToolSource? LastActivityTool = null,
-    string? LastActivityModelName = null)
+    string? LastActivityModelName = null,
+    long Rolling5HourClaudeCodeTokens = 0)
 {
     public IReadOnlyList<ProjectSummary> ProjectList => Projects ?? Array.Empty<ProjectSummary>();
     public IReadOnlyList<SessionSummary> SessionList => RecentSessions ?? Array.Empty<SessionSummary>();
@@ -263,7 +280,8 @@ public sealed record AnalyticsSummary(
         TopSavingModelCacheRate: 0.0,
         Projects: Array.Empty<ProjectSummary>(),
         RecentSessions: Array.Empty<SessionSummary>(),
-        BloatedSessionCount: 0);
+        BloatedSessionCount: 0,
+        Rolling5HourClaudeCodeTokens: 0);
 }
 
 public sealed record SourceDiagnostic(
@@ -309,10 +327,19 @@ public sealed class DataSourcePaths
     public string CodexSessionIndexPath { get; set; } = string.Empty;
     public string DshLedgerPath { get; set; } = string.Empty;
     public string MagpieUsagePath { get; set; } = string.Empty;
+    public string ClaudeProjectsDir { get; set; } = string.Empty;
+    public string ClaudeSessionsDir { get; set; } = string.Empty;
+    public string ClaudeHistoryPath { get; set; } = string.Empty;
+    public string ClaudeStatsCachePath { get; set; } = string.Empty;
 
     public static DataSourcePaths CreateDefault()
     {
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var claudeConfigDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        var claudeRoot = string.IsNullOrWhiteSpace(claudeConfigDir)
+            ? Path.Combine(userProfile, ".claude")
+            : claudeConfigDir.Trim().Trim('"');
+
         return new DataSourcePaths
         {
             AntigravityConversationsDir = Path.Combine(userProfile, ".gemini", "antigravity", "conversations"),
@@ -321,7 +348,11 @@ public sealed class DataSourcePaths
             CodexArchivedSessionsDir = Path.Combine(userProfile, ".codex", "archived_sessions"),
             CodexSessionIndexPath = Path.Combine(userProfile, ".codex", "session_index.jsonl"),
             DshLedgerPath = Path.Combine(userProfile, ".dsh", "storages", "cost-meter", "ledger.json"),
-            MagpieUsagePath = Path.Combine(userProfile, ".config", "magpie", "usage.jsonl")
+            MagpieUsagePath = Path.Combine(userProfile, ".config", "magpie", "usage.jsonl"),
+            ClaudeProjectsDir = Path.Combine(claudeRoot, "projects"),
+            ClaudeSessionsDir = Path.Combine(claudeRoot, "sessions"),
+            ClaudeHistoryPath = Path.Combine(claudeRoot, "history.jsonl"),
+            ClaudeStatsCachePath = Path.Combine(claudeRoot, "stats-cache.json")
         };
     }
 
@@ -330,6 +361,7 @@ public sealed class DataSourcePaths
         ToolSource.Antigravity => "Antigravity",
         ToolSource.Codex => "Codex",
         ToolSource.Dsh => "dsh",
+        ToolSource.ClaudeCode => "Claude Code",
         _ => tool.ToString()
     };
 }
