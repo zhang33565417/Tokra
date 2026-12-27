@@ -3,9 +3,12 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using Tokra.Collectors;
 using Tokra.Data;
 using Tokra.Models;
 using Tokra.Services;
+using Tokra.Theme;
+using Tokra.UI.Views;
 using Tokra.UI.Win32;
 
 namespace Tokra.Tests;
@@ -43,6 +46,12 @@ internal static class Program
             ("17. ClaudeCode_DomesticModelsStreamingDedupSubagentsAndPricing", TestClaudeCodeDomesticModelsAndSubagentsAsync),
             ("18. ClaudeCode_MagpieAntiDoubleCountAndHotCacheRestart", TestClaudeCodeMagpieAntiDoubleCountAndCacheAsync),
             ("19. ClaudeCode_DirectCostStateBackfillAndStatsCacheFallback", TestClaudeCodeCostStateAndStatsCacheAsync),
+            ("20. CodexHealth_TomlInspectorAndBaselineStoreRoundTrip", TestCodexHealthTomlAndStoreAsync),
+            ("21. CodexHealth_PassiveReasoningCollapseWindowShrinkAndEffortNoneGuard", TestCodexPassiveHealthAnalyzerAsync),
+            ("22. CodexHealth_MicroProbeGeneratorJsonlParserAndVerdictMatrix", TestCodexMicroProbeAndVerdictAsync),
+            ("23. CodexHealth_CollectorSkipEmptyImportAndFirstTurnLastUsage", TestCodexCollectorTailSamplesAndFirstTurnAsync),
+            ("24. CodexHealth_BaselineLockGuardEffectiveExpiryAndHudPriority", TestCodexBaselineLockExpiryAndUiWidthAsync),
+            ("25. CodexHealth_ModelCatalogEffortOverrideStoreCleanupAndPageLayout", TestCodexModelCatalogAndHealthPageAsync),
         };
 
         foreach (var (name, action) in tests)
@@ -2173,6 +2182,609 @@ internal static class Program
         AssertEqual(400L, glmAll.OutputTokens, "Historical glm-4.7 output conserved");
         AssertEqual(12_000L, allTime.Analytics!.UnknownHourTokens, "Historical stats-cache counted in UnknownHourTokens");
         AssertEqual(allTime.TotalTokens, allTime.Analytics.ByHour.Sum(h => h.TotalTokens) + allTime.Analytics.UnknownHourTokens, "Hour + UnknownHour invariant holds");
+    }
+
+    /// <summary>
+    /// 验证 CodexConfigInspector 状态机 TOML 解析（BOM/多行数组/转义/根级 CODEX_CLI_PATH/profiles/自定义 base_url/auth.json）
+    /// 及 CodexHealthStore 跨 effort 隔离与损坏回退。
+    /// </summary>
+    private static Task TestCodexHealthTomlAndStoreAsync()
+    {
+        // 包含 UTF-8 BOM、顶层多行数组（含嵌套方括号行）、双反斜杠+引号反转义、根级 CODEX_CLI_PATH 与 [profiles.work] 覆盖
+        string toml = "\uFEFF" + """
+            # leading comment
+            CODEX_CLI_PATH = "C:\\Tools\\Root\\\"Quoted\"\\codex.exe"
+            notify = [
+              "C:\\notify.exe",
+              ["nested-bracket-not-section"],
+              "model = fake-inside-array"
+            ]
+            model = "gpt-6.2-sol" # inline comment
+            model_reasoning_effort = "high"
+            service_tier = "priority"
+            profile = "work"
+
+            [profiles.work]
+            model = "gpt-6.3-astra"
+            model_reasoning_effort = "medium"
+            openai_base_url = "http://127.0.0.1:8787/v1"
+
+            [mcp_servers.node_repl.env]
+            CODEX_CLI_PATH = 'C:\Tools\Section\codex.exe'
+            model = "ignored-in-section"
+            """;
+
+        CodexConfigInspector.ParseConfigToml(
+            toml,
+            out string model,
+            out string effort,
+            out string tier,
+            out string provider,
+            out string? cliPath,
+            out bool hasCustomBaseUrl,
+            out string activeProfile);
+
+        AssertEqual("gpt-6.3-astra", model, "Profile overrides root model after multiline array");
+        AssertEqual("medium", effort, "Profile overrides reasoning effort");
+        AssertEqual("priority", tier, "Inherited root service tier");
+        AssertEqual(string.Empty, provider, "Default empty provider");
+        AssertEqual("work", activeProfile, "Parsed active profile");
+        AssertTrue(hasCustomBaseUrl, "Detected custom openai_base_url in active profile");
+        AssertEqual(@"C:\Tools\Root\""Quoted""\codex.exe".Replace("\"\"", "\""), cliPath, "Root CODEX_CLI_PATH priority and single-pass unescape");
+
+        // 单趟反转义测试：字面量 \\\" 必须还原为 \"（而不是被二次吞成 "）
+        AssertEqual("\\\"", CodexConfigInspector.UnquoteTomlString("\"\\\\\\\"\""), "Single-pass unescape preserves escaped backslash + quote");
+
+        using var dir = new TempDirectory();
+        // 验证 auth.json 三态识别且不依赖密钥明文
+        string authChatgpt = Path.Combine(dir.Root, "auth-chatgpt.json");
+        File.WriteAllText(authChatgpt, "{\"auth_mode\":\"chatgpt\",\"tokens\":{\"access_token\":\"redacted\"}}", Encoding.UTF8);
+        AssertEqual("chatgpt", CodexConfigInspector.InspectAuthModeSafely(authChatgpt), "Detect chatgpt auth_mode");
+
+        string authApiKey = Path.Combine(dir.Root, "auth-key.json");
+        File.WriteAllText(authApiKey, "{\"OPENAI_API_KEY\":\"sk-dummy\"}", Encoding.UTF8);
+        AssertEqual("api_key", CodexConfigInspector.InspectAuthModeSafely(authApiKey), "Detect api_key fallback");
+
+        string storePath = Path.Combine(dir.Root, "codex-health-state.json");
+        var store = new CodexHealthStore(storePath);
+
+        var baseline = new CodexFullBloodBaseline(
+            ModelName: "gpt-6.2-sol",
+            ReasoningEffort: "high",
+            SavedAt: DateTimeOffset.Now,
+            ContextWindowTokens: 475_000,
+            ReferenceProbeReasoningTokens: 260,
+            ReferencePassiveReasoningShare: 0.58,
+            ReferenceElapsedMs: 2400,
+            SourceNote: "单元测试基线");
+        AssertTrue(store.SaveBaseline(baseline), "SaveBaseline returns true");
+
+        // 重建实例确认落盘与跨档位精确隔离标记
+        var reloaded = new CodexHealthStore(storePath);
+        var exact = reloaded.GetBaseline("gpt-6.2-sol", "high", out bool exactHit);
+        AssertTrue(exact is not null && exactHit, "Reloaded exact effort baseline");
+        AssertEqual(260L, exact!.ReferenceProbeReasoningTokens, "Baseline probe reasoning tokens");
+
+        var fallback = reloaded.GetBaseline("gpt-6.2-sol", "low", out bool lowExactHit);
+        AssertTrue(fallback is not null && !lowExactHit, "Cross-effort lookup reports isExactEffortMatch=false");
+        AssertEqual(475_000L, reloaded.GetBaselineContextWindow("gpt-6.2-sol"), "Cross-effort window helper returns 475K");
+
+        // 写入损坏 JSON 验证安全回退不抛异常
+        File.WriteAllText(storePath, "{broken-json", Encoding.UTF8);
+        var corruptRecovered = new CodexHealthStore(storePath);
+        AssertTrue(corruptRecovered.GetBaseline("gpt-6.2-sol", "high") is null, "Corrupt store recovers cleanly");
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 验证 0 Token 被动健康分析器：
+    /// 1) 连续 3 轮思考占比断崖触发 Suspected；
+    /// 2) effort=none 与 effort=low（无同档基线）时不误报；
+    /// 3) 上下文窗口由 475K 缩水至 128K 触发窗口缩水警告；
+    /// 4) 短输出 (<24 tok) 被过滤且同毫秒/3 分钟内缓存归零均计入 CacheCliffCount。
+    /// </summary>
+    private static Task TestCodexPassiveHealthAnalyzerAsync()
+    {
+        var cfg = new CodexEffectiveConfig(
+            Model: "gpt-6.2-sol",
+            ReasoningEffort: "medium",
+            ServiceTier: "priority",
+            ModelProvider: string.Empty,
+            AuthMode: "chatgpt",
+            CodexExePath: null,
+            ConfigPath: string.Empty,
+            ConfigFound: true);
+
+        var histRow = new ModelUsageRow(
+            Tool: ToolSource.Codex,
+            ToolDisplayName: "Codex",
+            ModelName: "gpt-6.2-sol",
+            ProviderHint: "OpenAI",
+            Calls: 25,
+            UncachedInputTokens: 20_000,
+            CacheReadTokens: 180_000,
+            CacheWriteTokens: 0,
+            OutputTokens: 10_000,
+            ReasoningTokens: 6_000); // 历史思考占比 60%
+
+        long baseTs = DateTimeOffset.Now.AddMinutes(-8).ToUnixTimeMilliseconds();
+
+        // 场景 A：连续 3 轮有效输出思考暴跌 + 同毫秒缓存断崖 + 短回复过滤
+        var collapseSamples = new List<CodexPassiveTurnSample>
+        {
+            new(baseTs + 0, "sess-1", "gpt-6.2-sol", "medium", 475_000, 10_000, 8_000, 300, 180),
+            new(baseTs + 0, "sess-1", "gpt-6.2-sol", "medium", 475_000, 12_000, 0, 200, 10),         // gapMs==0 cache cliff #1
+            new(baseTs + 60_000, "sess-1", "gpt-6.2-sol", "medium", 475_000, 12_000, 6_000, 12, 0),  // short output <24 ignored
+            new(baseTs + 90_000, "sess-1", "gpt-6.2-sol", "medium", 475_000, 12_000, 0, 220, 8),     // cache cliff #2
+            new(baseTs + 120_000, "sess-1", "gpt-6.2-sol", "medium", 475_000, 12_000, 0, 240, 0),    // low reasoning #3
+        };
+
+        var collapseSummary = CodexPassiveHealthAnalyzer.EvaluateModelPassive(
+            "gpt-6.2-sol", cfg, collapseSamples, histRow, 475_000, exactEffortBaseline: null);
+        AssertEqual(CodexHealthLevel.Suspected, collapseSummary.Level, "Reasoning collapse triggers Suspected");
+        AssertEqual("疑似缩水", collapseSummary.ShortStatus, "Collapse status label");
+        AssertTrue(collapseSummary.ConsecutiveLowReasoningTurns >= 3, "Consecutive low turns >= 3");
+        AssertEqual(2, collapseSummary.CacheCliffCount, "Same-ms and <3min cache cliffs both counted");
+
+        // 场景 B：effort=none 与 effort=low（无同档基线）不得拿历史 high/medium 均值误报
+        var effortNoneSamples = collapseSamples.Select(s => s with { Effort = "none" }).ToList();
+        var noneSummary = CodexPassiveHealthAnalyzer.EvaluateModelPassive(
+            "gpt-6.2-sol", cfg with { ReasoningEffort = "none" }, effortNoneSamples, histRow, 475_000, exactEffortBaseline: null);
+        AssertEqual(CodexHealthLevel.Healthy, noneSummary.Level, "Explicit effort=none must not false-alarm");
+
+        var effortLowSamples = collapseSamples.Select(s => s with { Effort = "low" }).ToList();
+        var lowSummary = CodexPassiveHealthAnalyzer.EvaluateModelPassive(
+            "gpt-6.2-sol", cfg with { ReasoningEffort = "low" }, effortLowSamples, histRow, 475_000, exactEffortBaseline: null);
+        AssertEqual(CodexHealthLevel.Healthy, lowSummary.Level, "Explicit effort=low without low baseline must not false-alarm against high history");
+
+        // 场景 C：上下文窗口由 475K 缩水到 128K
+        var shrunkSamples = new List<CodexPassiveTurnSample>
+        {
+            new(baseTs + 0, "sess-2", "gpt-6.2-sol", "medium", 128_000, 5_000, 3_000, 300, 180),
+            new(baseTs + 30_000, "sess-2", "gpt-6.2-sol", "medium", 128_000, 6_000, 4_000, 280, 170),
+        };
+        var shrunkSummary = CodexPassiveHealthAnalyzer.EvaluateModelPassive(
+            "gpt-6.2-sol", cfg, shrunkSamples, histRow, 475_000, exactEffortBaseline: null);
+        AssertEqual(CodexHealthLevel.Suspected, shrunkSummary.Level, "Context window shrink triggers Suspected");
+        AssertEqual("窗口缩水", shrunkSummary.ShortStatus, "Window shrink status label");
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 验证单次复合微探针生成自洽性、v1/v2 JSONL 与错误事件解析、前置 {..} 干扰提取、
+    /// 无基线思考归零直报 Degraded、小基数方差保护以及 Windows 代理/NO_PROXY 清洗。
+    /// </summary>
+    private static Task TestCodexMicroProbeAndVerdictAsync()
+    {
+        for (int seed = 1001; seed <= 1010; seed++)
+        {
+            var s1 = CodexRouteProbeService.GenerateMicroProbeSuite(seed);
+            var s2 = CodexRouteProbeService.GenerateMicroProbeSuite(seed);
+            AssertEqual(s1.Prompt, s2.Prompt, $"Deterministic prompt seed={seed}");
+            AssertEqual(s1.ExpectedA, s2.ExpectedA, $"Deterministic A seed={seed}");
+            AssertEqual(s1.ExpectedB, s2.ExpectedB, $"Deterministic B seed={seed}");
+            AssertEqual(s1.ExpectedC, s2.ExpectedC, $"Deterministic C seed={seed}");
+            AssertEqual(3, s1.ExpectedB.Length, $"ExpectedB length=3 seed={seed}");
+            AssertTrue(!string.IsNullOrWhiteSpace(s1.ExpectedC), $"ExpectedC non-empty seed={seed}");
+        }
+
+        var suite = CodexRouteProbeService.GenerateMicroProbeSuite(20261226);
+
+        // 1) 验证前置含花括号干扰的回答可精准提取真正的答案 JSON
+        string noisyReply = $"Step {{1}} done. Result: ```json\n{{\"a\":{suite.ExpectedA},\"b\":\"{suite.ExpectedB}\",\"c\":\"{suite.ExpectedC}\"}}\n```";
+        AssertTrue(CodexRouteProbeService.TryExtractProbeAnswers(noisyReply, out string ea, out string eb, out string ec), "Extract JSON despite leading braces");
+        AssertEqual(suite.ExpectedA.ToString(CultureInfo.InvariantCulture), ea, "Extracted a");
+        AssertEqual(suite.ExpectedB, eb, "Extracted b");
+        AssertEqual(suite.ExpectedC, ec, "Extracted c");
+
+        // 2) 验证 v2 JSONL 输出解析
+        string v2Jsonl = string.Join('\n',
+        [
+            "{\"type\":\"thread.started\",\"thread_id\":\"th_001\"}",
+            "{\"type\":\"item.completed\",\"item\":{\"type\":\"reasoning\",\"text\":\"thinking...\"}}",
+            JsonSerializer.Serialize(new { type = "item.completed", item = new { type = "agent_message", text = noisyReply } }),
+            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":11800,\"cached_input_tokens\":9200,\"output_tokens\":260,\"reasoning_output_tokens\":240}}"
+        ]);
+
+        var telemetry = CodexRouteProbeService.ParseCodexExecJsonl(v2Jsonl);
+        AssertEqual(11_800L, telemetry.InputTokens, "Parsed v2 input tokens");
+        AssertEqual(9_200L, telemetry.CachedInputTokens, "Parsed v2 cached input tokens");
+        AssertEqual(260L, telemetry.OutputTokens, "Parsed v2 output tokens");
+        AssertEqual(240L, telemetry.ReasoningTokens, "Parsed v2 reasoning tokens");
+        AssertTrue(telemetry.SawReasoningItem, "Parsed v2 reasoning item flag");
+
+        // 3) 验证 v1 rollout 格式、turn.failed 错误消息与 lastMessageFileText 优先覆盖
+        string v1AndErr = string.Join('\n',
+        [
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"model_context_window\":475000,\"last_token_usage\":{\"input_tokens\":500,\"cached_input_tokens\":200,\"output_tokens\":90,\"reasoning_output_tokens\":60}}}}",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"old-msg\"}}",
+            "{\"type\":\"turn.failed\",\"error\":{\"message\":\"upstream 429 rate limited\"}}"
+        ]);
+        var v1Parsed = CodexRouteProbeService.ParseCodexExecJsonl(v1AndErr, lastMessageFileText: "{\"a\":1,\"b\":\"XYZ\",\"c\":\"Jade\"}");
+        AssertEqual(475_000L, v1Parsed.ObservedContextWindow, "Parsed v1 model_context_window");
+        AssertEqual(60L, v1Parsed.ReasoningTokens, "Parsed v1 last_token_usage reasoning");
+        AssertEqual("upstream 429 rate limited", v1Parsed.ErrorMessage, "Parsed turn.failed error");
+        AssertEqual("{\"a\":1,\"b\":\"XYZ\",\"c\":\"Jade\"}", v1Parsed.ReplyText, "lastMessageFileText overrides stdout");
+
+        var fullBaseline = new CodexFullBloodBaseline(
+            ModelName: "gpt-6.2-sol",
+            ReasoningEffort: "medium",
+            SavedAt: DateTimeOffset.Now.AddHours(-2),
+            ContextWindowTokens: 475_000,
+            ReferenceProbeReasoningTokens: 250,
+            ReferencePassiveReasoningShare: 0.55,
+            ReferenceElapsedMs: 2200,
+            SourceNote: "test");
+
+        // 裁决 A：3/3 通过 + 思考 240 vs 基线 250 -> Healthy（且详情包含基线耗时对比）
+        var healthyRes = CodexRouteProbeService.EvaluateProbeResult(
+            "gpt-6.2-sol", "medium", "priority", "ChatGPT OAuth", suite, telemetry, 2100, fullBaseline, 475_000);
+        AssertEqual(CodexHealthLevel.Healthy, healthyRes.Verdict, "Full-blood probe verdict Healthy");
+        AssertTrue(healthyRes.DetailSummary.Contains("基线 2.2s", StringComparison.Ordinal), "ReferenceElapsedMs displayed in summary");
+
+        // 裁决 B：无任何基线时，已知推理模型(gpt-6.2-sol)在 medium 档思考归零 -> 必须直接判 Degraded（绝不能判 Healthy 洗白）
+        var zeroNoBaseTelemetry = telemetry with { ReasoningTokens = 0, SawReasoningItem = false };
+        var zeroNoBaseRes = CodexRouteProbeService.EvaluateProbeResult(
+            "gpt-6.2-sol", "medium", "priority", "ChatGPT OAuth", suite, zeroNoBaseTelemetry, 600, exactEffortBaseline: null, 475_000);
+        AssertEqual(CodexHealthLevel.Degraded, zeroNoBaseRes.Verdict, "Zero reasoning on known reasoning model without baseline triggers Degraded");
+
+        // 裁决 C：小基数基线（如 45 tok）面对自然随机波动（20 tok，3/3 全对）不误报黄灯
+        var smallBase = fullBaseline with { ReferenceProbeReasoningTokens = 45 };
+        var mildVarTelemetry = telemetry with { ReasoningTokens = 20 };
+        var mildVarRes = CodexRouteProbeService.EvaluateProbeResult(
+            "gpt-6.2-sol", "medium", "priority", "ChatGPT OAuth", suite, mildVarTelemetry, 1800, smallBase, 475_000);
+        AssertEqual(CodexHealthLevel.Healthy, mildVarRes.Verdict, "Small-base normal variance does not false-alarm");
+
+        // 裁决 D：大基数基线（250 tok）大幅跌落至 50 tok (20%, 差值 200 >= 35) -> Suspected
+        var shrunkThinkTelemetry = telemetry with { ReasoningTokens = 50 };
+        var shrunkThinkRes = CodexRouteProbeService.EvaluateProbeResult(
+            "gpt-6.2-sol", "medium", "priority", "ChatGPT OAuth", suite, shrunkThinkTelemetry, 900, fullBaseline, 475_000);
+        AssertEqual(CodexHealthLevel.Suspected, shrunkThinkRes.Verdict, "Large reasoning drop vs baseline triggers Suspected");
+
+        // 裁决 E：逻辑翻车（答错 2 项）-> Degraded
+        var badReplyTelemetry = telemetry with { ReplyText = "{\"a\":-999,\"b\":\"ZZZ\",\"c\":\"" + suite.ExpectedC + "\"}" };
+        var badReplyRes = CodexRouteProbeService.EvaluateProbeResult(
+            "gpt-6.2-sol", "medium", "priority", "ChatGPT OAuth", suite, badReplyTelemetry, 1900, fullBaseline, 475_000);
+        AssertEqual(CodexHealthLevel.Degraded, badReplyRes.Verdict, "1/3 passed triggers Degraded");
+
+        // 4) 验证 Windows 系统代理字符串与 NO_PROXY 清洗
+        AssertEqual("http://127.0.0.1:7890", CodexRouteProbeService.NormalizeWindowsProxyServer("127.0.0.1:7890"), "Simple host:port proxy");
+        AssertEqual("http://127.0.0.1:7891", CodexRouteProbeService.NormalizeWindowsProxyServer("http=127.0.0.1:7890;https=127.0.0.1:7891"), "Prefer https proxy entry");
+        AssertEqual("socks5://127.0.0.1:1080", CodexRouteProbeService.NormalizeWindowsProxyServer("socks=127.0.0.1:1080"), "Socks proxy fallback");
+        string cleanedNoProxy = CodexRouteProbeService.NormalizeWindowsProxyOverride("192.168.*;10.*;*.corp.local;<local>;intranet.lan");
+        AssertEqual("localhost,127.0.0.1,::1,.corp.local,intranet.lan", cleanedNoProxy, "Strip unsupported suffix wildcards and normalize *.domain");
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 回归测试 CodexCollector.CollectRecentTurnSamples：
+    /// 1) 最新修改的 5 个外部导入空样本文件不得挤占有效配额；
+    /// 2) 会话首条 token_count 优先取 last_token_usage 而非历史累计 total_token_usage；
+    /// 3) 提取 collaboration_mode.settings.reasoning_effort 且同会话切模型分桶保留。
+    /// </summary>
+    private static Task TestCodexCollectorTailSamplesAndFirstTurnAsync()
+    {
+        using var dir = new TempDirectory();
+        string sessDir = dir.CreateSubDir("sessions");
+        DateTime utcNow = DateTime.UtcNow;
+
+        // 写入 1 个真实主力会话（时间较早，包含历史累计首条 total_token_usage 远大于单轮 last_token_usage）
+        string mainFile = Path.Combine(sessDir, "rollout-main.jsonl");
+        string t1 = utcNow.AddMinutes(-10).ToString("O", CultureInfo.InvariantCulture);
+        string t2 = utcNow.AddMinutes(-9).ToString("O", CultureInfo.InvariantCulture);
+        string[] mainLines =
+        [
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"sess-main\",\"context_window\":475000}}",
+            "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6.2-sol\",\"collaboration_mode\":{\"settings\":{\"reasoning_effort\":\"high\"}}}}",
+            // 首条：total 累计 50000 in / 4000 out，但本轮真实 last 仅 12000 in / 120 out / 80 reasoning
+            BuildCodexTokenCountLine(t1, 50_000, 40_000, 0, 4_000, 100, 12_000, 9_000, 0, 120, 80),
+            // 第二条：切到 gpt-6.3-astra，差分 in=2000, out=200, reasoning=140
+            "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6.3-astra\",\"effort\":\"medium\"}}",
+            BuildCodexTokenCountLine(t2, 52_000, 41_500, 0, 4_200, 240, 2_000, 1_500, 0, 200, 140)
+        ];
+        File.WriteAllLines(mainFile, mainLines, Encoding.UTF8);
+        File.SetLastWriteTimeUtc(mainFile, utcNow.AddMinutes(-5));
+
+        // 写入 5 个更新修改时间的外部同步空样本文件（input_tokens=0, output_tokens=0），模拟本机 external-agent-import 场景
+        for (int i = 0; i < 5; i++)
+        {
+            string emptyFile = Path.Combine(sessDir, $"rollout-ext-empty-{i}.jsonl");
+            File.WriteAllLines(emptyFile,
+            [
+                "{\"type\":\"session_meta\",\"payload\":{\"id\":\"ext-" + i + "\"}}",
+                "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":88000}}}}"
+            ], Encoding.UTF8);
+            File.SetLastWriteTimeUtc(emptyFile, utcNow.AddSeconds(-i));
+        }
+
+        var collector = new CodexCollector(sessDir, Path.Combine(dir.Root, "missing-arch"));
+        var samples = collector.CollectRecentTurnSamples(maxFiles: 4, maxSamplesPerFile: 10);
+
+        AssertEqual(2, samples.Count, "Skipped all 5 empty import files and extracted both real turns");
+        AssertEqual("gpt-6.2-sol", samples[0].ModelName, "First turn model");
+        AssertEqual("high", samples[0].Effort, "Extracted effort from collaboration_mode.settings");
+        AssertEqual(120L, samples[0].OutputTokens, "First turn uses last_token_usage (120), not cumulative total (4000)");
+        AssertEqual(80L, samples[0].ReasoningTokens, "First turn reasoning from last_token_usage");
+        AssertEqual(475_000L, samples[0].ContextWindowTokens, "Session context window preserved");
+        AssertEqual("gpt-6.3-astra", samples[1].ModelName, "Second turn switched model");
+        AssertEqual(200L, samples[1].OutputTokens, "Second turn delta output");
+        AssertEqual(140L, samples[1].ReasoningTokens, "Second turn delta reasoning");
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 回归测试：
+    /// 1) LockFullBloodBaseline 拦截 15 分钟内刚测出的 Degraded 探针，且绝不固化静态 256K 默认窗口；
+    /// 2) CodexModelHealthView 45 分钟探针有效期自动过期回退被动状态；
+    /// 3) BuildSnapshot 的 HUD 风险提权与 ModelBreakdownCard 临界宽度 S(920, dpi) 一致性。
+    /// </summary>
+    private static Task TestCodexBaselineLockExpiryAndUiWidthAsync()
+    {
+        using var dir = new TempDirectory();
+        string cfgDir = dir.CreateSubDir("codex-home");
+        File.WriteAllText(Path.Combine(cfgDir, "config.toml"), "model = \"gpt-6.2-sol\"\nmodel_reasoning_effort = \"medium\"\n", Encoding.UTF8);
+
+        var inspector = new CodexConfigInspector(cfgDir);
+        var store = new CodexHealthStore(Path.Combine(dir.Root, "health.json"));
+        var probeSvc = new CodexRouteProbeService(inspector, store);
+        DateTimeOffset now = DateTimeOffset.Now;
+
+        // 1) 刚测出 Degraded 时锁定基线必须被拦截
+        var badProbe = new CodexProbeResult(
+            ProbedAt: now.AddMinutes(-3),
+            RequestedModel: "gpt-6.2-sol",
+            ConfiguredEffort: "medium",
+            ServiceTier: "default",
+            ChannelLabel: "ChatGPT OAuth",
+            Succeeded: true,
+            ErrorMessage: null,
+            Verdict: CodexHealthLevel.Degraded,
+            Headline: "路由异常",
+            DetailSummary: "思考归零",
+            ObservedContextWindow: 0,
+            InputTokens: 500,
+            CachedInputTokens: 0,
+            OutputTokens: 40,
+            ReasoningTokens: 0,
+            ElapsedMs: 1200,
+            PassedChecks: 1,
+            TotalChecks: 3,
+            Cases: Array.Empty<CodexProbeCaseResult>(),
+            RawReplyPreview: "{}",
+            UsedBaselineComparison: false,
+            ReasoningRatioVsBaseline: null);
+
+        var blocked = probeSvc.LockFullBloodBaseline("gpt-6.2-sol", passive: null, latestProbe: badProbe, nowOverride: now);
+        AssertTrue(!blocked.Succeeded, "LockFullBloodBaseline rejects recent Degraded probe");
+
+        // 2) 满血 Healthy 探针（ObservedContextWindow=0，无被动窗口）锁定时，ContextWindowTokens 必须为 0（绝不写入静态猜测 256K）
+        var goodProbe = badProbe with
+        {
+            ProbedAt = now.AddMinutes(-2),
+            Verdict = CodexHealthLevel.Healthy,
+            Headline = "状态满血",
+            ReasoningTokens = 65,
+            PassedChecks = 3
+        };
+        var locked = probeSvc.LockFullBloodBaseline("gpt-6.2-sol", passive: null, latestProbe: goodProbe, nowOverride: now);
+        AssertTrue(locked.Succeeded && locked.Baseline is not null, "Healthy probe locks baseline cleanly");
+        AssertEqual(0L, locked.Baseline!.ContextWindowTokens, "No real observed window -> persist 0 instead of static 256K guess");
+        AssertEqual(65L, locked.Baseline.ReferenceProbeReasoningTokens, "Persisted probe reasoning tokens");
+
+        // 3) EffectiveLevel 45 分钟过期回退被动状态 + HUD 风险提权
+        var suspectedPassive = new CodexPassiveHealthSummary(
+            ModelName: "gpt-6.2-sol",
+            Level: CodexHealthLevel.Suspected,
+            ShortStatus: "疑似缩水",
+            Reason: "思考占比暴跌",
+            RecentReasoningShare: 0.05,
+            HistoricalReasoningShare: 0.55,
+            LatestContextWindow: 475_000,
+            BaselineContextWindow: 475_000,
+            RecentSampleCount: 4,
+            ConsecutiveLowReasoningTurns: 4,
+            CacheCliffCount: 0,
+            LatestActivityAt: now.AddMinutes(-1));
+
+        var view = new CodexModelHealthView(
+            ModelName: "gpt-6.2-sol",
+            EffectiveConfig: inspector.Inspect(),
+            Passive: suspectedPassive,
+            Baseline: locked.Baseline,
+            LatestProbe: goodProbe,
+            IsProbing: false);
+
+        AssertEqual(CodexHealthLevel.Healthy, view.GetEffectiveLevelAt(now), "Fresh Healthy probe overrides passive within 45 min");
+        AssertEqual(CodexHealthLevel.Suspected, view.GetEffectiveLevelAt(now.AddMinutes(50)), "Probe expires after 45 min and falls back to passive Suspected");
+
+        // HUD 提权：记录一条非默认模型的 Degraded 探针，BuildSnapshot 的 HudIndicator 应自动提权告警
+        store.RecordProbeResult(badProbe with { RequestedModel = "gpt-6.3-astra", ProbedAt = now.AddMinutes(-1) });
+        var snap = CodexPassiveHealthAnalyzer.BuildSnapshot(
+            inspector.Inspect(),
+            allTimeSnapshot: null,
+            todaySnapshot: null,
+            recentSamples: Array.Empty<CodexPassiveTurnSample>(),
+            store,
+            probingModelName: null,
+            nowOverride: now);
+        AssertEqual(CodexHealthLevel.Degraded, snap.HudIndicator.Level, "HUD escalates to highest Degraded alert across Codex models");
+        AssertEqual("gpt-6.3-astra", snap.HudIndicator.ModelName, "HUD points to degraded model");
+
+        // 4) 临界宽度 S(920, dpi) 布局判定一致性（96/120/144/192 DPI）
+        foreach (int dpi in new[] { 96, 120, 144, 192 })
+        {
+            int boundaryW = DarkPalette.S(920f, dpi);
+            AssertTrue(ModelBreakdownCard.IsCompactDrawerWidth(boundaryW, dpi), $"Boundary width {boundaryW} at {dpi} DPI consistently compact");
+            AssertTrue(!ModelBreakdownCard.IsCompactDrawerWidth(boundaryW + 1, dpi), $"Boundary width+1 at {dpi} DPI consistently wide");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 回归验证新版「模型体检」工作台核心逻辑：
+    /// 1) models_cache.json 解析与家族分类（Astra/Sol/Terra/Luna）、隐藏标志、标称窗口与支持档位；
+    /// 2) 显式指定思考档位覆盖 config.toml 默认模型档位；
+    /// 3) CodexHealthStore 支持 24 条跨模型历史、按 (model, effort) 精准查询、RemoveBaseline 与 ClearRecentProbes；
+    /// 4) LockFullBloodBaseline(explicitEffort) 精准锁定指定档位基线；
+    /// 5) ModelHealthPageView 在 1200x800 与 840x540 尺寸下完成数据绑定、跳转选型与布局零异常。
+    /// </summary>
+    private static Task TestCodexModelCatalogAndHealthPageAsync()
+    {
+        using var dir = new TempDirectory();
+        var codexHome = dir.CreateSubDir("codex-home");
+        File.WriteAllText(
+            Path.Combine(codexHome, "config.toml"),
+            """
+            model = "gpt-6.2-sol"
+            model_reasoning_effort = "medium"
+            """,
+            Encoding.UTF8);
+
+        File.WriteAllText(
+            Path.Combine(codexHome, "models_cache.json"),
+            """
+            {
+              "models": [
+                {
+                  "slug": "gpt-6.3-astra",
+                  "display_name": "GPT-6.3-Astra",
+                  "visibility": "list",
+                  "priority": 1,
+                  "context_window": 272000,
+                  "default_reasoning_level": "low",
+                  "supported_reasoning_levels": [{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"persistent"}]
+                },
+                {
+                  "slug": "gpt-6.2-sol",
+                  "display_name": "GPT-6.2-Sol",
+                  "visibility": "list",
+                  "priority": 2,
+                  "context_window": 500000,
+                  "default_reasoning_level": "low",
+                  "supported_reasoning_levels": [{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"}]
+                },
+                {
+                  "slug": "gpt-6.1-sol",
+                  "display_name": "GPT-6.1-Sol",
+                  "visibility": "list",
+                  "priority": 3,
+                  "context_window": 500000,
+                  "default_reasoning_level": "low",
+                  "supported_reasoning_levels": ["low","medium","high"]
+                },
+                {
+                  "slug": "gpt-5.6-sol",
+                  "display_name": "GPT-5.6-Sol",
+                  "visibility": "hide",
+                  "priority": 10,
+                  "context_window": 272000,
+                  "default_reasoning_level": "medium",
+                  "supported_reasoning_levels": [{"effort":"low"},{"effort":"medium"}]
+                }
+              ]
+            }
+            """,
+            Encoding.UTF8);
+
+        var inspector = new CodexConfigInspector(codexHome);
+        var cfg = inspector.Inspect();
+        var catalog = inspector.LoadModelCatalog(cfg, ["gpt-6.2-sol", "gpt-5.4-legacy"]);
+
+        AssertEqual(5, catalog.Count, "Catalog merges 4 cache models + 1 historical observed model");
+        var sol62 = AssertSingle(catalog.Where(m => m.Slug == "gpt-6.2-sol"), "gpt-6.2-sol in catalog");
+        AssertEqual("Sol", sol62.Family, "Sol family classification");
+        AssertEqual(500_000L, sol62.ContextWindowTokens, "Official 500K window parsed");
+        AssertTrue(sol62.IsConfiguredDefault, "Configured default model tagged");
+        AssertTrue(!sol62.IsHidden, "Configured default model visible");
+
+        var astra63 = AssertSingle(catalog.Where(m => m.Slug == "gpt-6.3-astra"), "gpt-6.3-astra in catalog");
+        AssertEqual("Astra", astra63.Family, "Astra family classification");
+        AssertTrue(astra63.SupportedReasoningLevels.Contains("persistent"), "Persistent effort parsed");
+
+        var hidden56 = AssertSingle(catalog.Where(m => m.Slug == "gpt-5.6-sol"), "gpt-5.6-sol hidden");
+        AssertTrue(hidden56.IsHidden, "visibility=hide marked hidden");
+
+        // 2) 显式 overrideEffort 优先覆盖 config.toml 默认模型档位
+        AssertEqual("high", CodexRouteProbeService.ResolveTargetEffort("gpt-6.2-sol", cfg, "high"), "Explicit effort overrides default model config effort");
+        AssertEqual("medium", CodexRouteProbeService.ResolveTargetEffort("gpt-6.2-sol", cfg, null), "Null override falls back to config effort");
+
+        // 3) Store 支持 24 条记录、按档位精准查找、清除基线与清空历史
+        var store = new CodexHealthStore(Path.Combine(dir.Root, "health-v2.json"));
+        var probeSvc = new CodexRouteProbeService(inspector, store);
+        var now = DateTimeOffset.Now;
+
+        for (int i = 0; i < 28; i++)
+        {
+            store.RecordProbeResult(new CodexProbeResult(
+                ProbedAt: now.AddMinutes(-(28 - i)),
+                RequestedModel: i % 2 == 0 ? "gpt-6.2-sol" : "gpt-6.1-sol",
+                ConfiguredEffort: i == 26 ? "high" : "medium",
+                ServiceTier: "default",
+                ChannelLabel: "ChatGPT OAuth",
+                Succeeded: true,
+                ErrorMessage: null,
+                Verdict: CodexHealthLevel.Healthy,
+                Headline: "状态满血",
+                DetailSummary: "3/3",
+                ObservedContextWindow: 0,
+                InputTokens: 200,
+                CachedInputTokens: 0,
+                OutputTokens: 90,
+                ReasoningTokens: 70,
+                ElapsedMs: 4200,
+                PassedChecks: 3,
+                TotalChecks: 3,
+                Cases: Array.Empty<CodexProbeCaseResult>(),
+                RawReplyPreview: "{}",
+                UsedBaselineComparison: false,
+                ReasoningRatioVsBaseline: null));
+        }
+
+        AssertEqual(24, store.GetRecentProbes().Count, "Store retains up to 24 recent probes for cross-model comparison");
+        var latestHigh = store.GetLatestProbe("gpt-6.2-sol", "high");
+        AssertTrue(latestHigh is not null && latestHigh.ConfiguredEffort == "high", "GetLatestProbe matches exact effort");
+
+        // 4) 按显式档位锁定并清除基线
+        var lockHigh = probeSvc.LockFullBloodBaseline("gpt-6.2-sol", passive: null, latestProbe: null, nowOverride: now, explicitEffort: "high");
+        AssertTrue(lockHigh.Succeeded && lockHigh.Baseline is { ReasoningEffort: "high", ReferenceProbeReasoningTokens: 70 }, "LockFullBloodBaseline locks exact high effort probe");
+        AssertTrue(store.RemoveBaseline("gpt-6.2-sol", "high"), "RemoveBaseline deletes target effort baseline");
+        AssertTrue(store.GetBaseline("gpt-6.2-sol", "high") is null, "Removed baseline no longer returned");
+
+        // 5) BuildSnapshot 携带完整 Catalog + RecentProbes，并驱动 ModelHealthPageView 宽/窄屏布局不抛异常
+        var snap = CodexPassiveHealthAnalyzer.BuildSnapshot(
+            cfg,
+            allTimeSnapshot: null,
+            todaySnapshot: null,
+            recentSamples: Array.Empty<CodexPassiveTurnSample>(),
+            store,
+            probingModelName: null,
+            nowOverride: now,
+            catalogModels: catalog);
+        AssertTrue(snap.Catalog.Count >= 4, "Snapshot includes parsed model catalog");
+        AssertEqual(24, snap.Probes.Count, "Snapshot includes recent probes");
+
+        using (var tip = new Tokra.UI.Controls.ThemedToolTip())
+        using (var page = new ModelHealthPageView(tip))
+        {
+            page.UpdateCodexHealth(snap);
+            page.Size = new Size(1160, 700);
+            page.LayoutSections();
+            page.SelectModelAndFocus("gpt-6.1-sol");
+            AssertEqual("gpt-6.1-sol", page.SelectedModelSlug, "SelectModelAndFocus switches selected model");
+
+            page.Size = new Size(800, 480);
+            page.LayoutSections();
+        }
+
+        AssertTrue(store.ClearRecentProbes(), "ClearRecentProbes clears probe history");
+        AssertEqual(0, store.GetRecentProbes().Count, "Probe history empty after clear");
+
+        return Task.CompletedTask;
     }
 
     private static DateTimeOffset GetLocalNoon(DateTime localDate)

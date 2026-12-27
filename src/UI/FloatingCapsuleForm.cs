@@ -109,6 +109,7 @@ public sealed class FloatingCapsuleForm : Form
     private long _pulseStartTick;
     private float _pulseStrength;
     private Bitmap? _layeredSurface;
+    private CodexHudHealthIndicator _codexHealth = CodexHudHealthIndicator.None;
 
     public event Action? ShowDashboardRequested;
     public event Action<Point, HudDockEdge>? PositionCommitted;
@@ -117,6 +118,33 @@ public sealed class FloatingCapsuleForm : Form
     public HudVisualMode VisualMode => _visualMode;
     public HudDockEdge DockEdge => _dockEdge;
     public double BaseOpacity => _baseOpacity;
+
+    public void UpdateCodexHealth(CodexHudHealthIndicator indicator)
+    {
+        var next = indicator ?? CodexHudHealthIndicator.None;
+        if (next == _codexHealth)
+        {
+            return;
+        }
+
+        _codexHealth = next;
+        if (!IsDisposed)
+        {
+            // OnInvalidated 已自动驱动 PresentLayeredSurface，此处仅需 Invalidate 避免双倍 GDI+ 重绘
+            Invalidate();
+        }
+    }
+
+    public Rectangle GetDesktopAnchorRect()
+    {
+        if (!IsDisposed && Visible && Bounds.Width > 0 && Bounds.Height > 0)
+        {
+            return Bounds;
+        }
+
+        // 悬浮窗隐藏时返回 Empty，让桌面 Toast 锚定到当前鼠标所在屏幕右下角（如托盘附近），避免弹去副屏旧位置
+        return Rectangle.Empty;
+    }
 
     public FloatingCapsuleForm(ContextMenuStrip? sharedMenu = null)
     {
@@ -1848,15 +1876,19 @@ public sealed class FloatingCapsuleForm : Form
         bool hasInput = snap is not null && snap.TotalInputTokens > 0;
         double ttlRem = GetRemainingTtlSeconds();
 
-        // 1. 实时呼吸状态点（脉冲发光 + 在线呼吸态）
+        // 1. 实时呼吸状态点（脉冲发光 + 在线呼吸态；Codex 被动/实测异常时静默切为极简只读琥珀/红点，绝不打断写代码）
         float dotD = DarkPalette.Sf(6.8f, dpi);
         Color dotColor = snap is null
             ? DarkPalette.TextMuted
             : _isAltTemporaryInteractive
                 ? DarkPalette.CyanAccent
-                : ttlRem > 0
-                    ? DarkPalette.LiveGreen
-                    : DarkPalette.Accent;
+                : _codexHealth.Level == CodexHealthLevel.Degraded
+                    ? DarkPalette.DangerRed
+                    : _codexHealth.Level == CodexHealthLevel.Suspected
+                        ? DarkPalette.WarningAmber
+                        : ttlRem > 0
+                            ? DarkPalette.LiveGreen
+                            : DarkPalette.Accent;
 
         float haloScale = 1.55f + _pulseStrength * 0.72f;
         int haloAlpha = Math.Clamp((int)(46 + _pulseStrength * 118), 35, 180);
@@ -2026,15 +2058,38 @@ public sealed class FloatingCapsuleForm : Form
             g.DrawString(toolCode, codeFont, codeBrush, badgeRect, sfC);
         }
 
+        bool hasCodexAlert = _codexHealth.Level is CodexHealthLevel.Degraded or CodexHealthLevel.Suspected;
         string statusText = isActiveNow || ttlRem > 0 ? "活跃" : "空闲";
         Color statusCol = isActiveNow || ttlRem > 0
             ? (DarkPalette.Current.IsLight ? DarkPalette.CacheHigh : DarkPalette.LiveGreen)
             : DarkPalette.TextMuted;
+
         float statusW = DarkPalette.Sf(30f, dpi);
         using (var stFont = DarkPalette.CreateUiPixelFont(9.2f, dpi, FontStyle.Regular))
         using (var stBrush = new SolidBrush(DarkPalette.WithAlpha(statusCol, alpha255)))
         {
             g.DrawString(statusText, stFont, stBrush, new RectangleF(area.Right - padX - statusW, y, statusW, row1H), sfR);
+        }
+
+        // 仅在 Codex 出现被动/实测异常时，在状态文字左侧点亮一颗极简只读红/琥珀小圆点
+        if (hasCodexAlert)
+        {
+            Color alertCol = _codexHealth.Level == CodexHealthLevel.Degraded
+                ? DarkPalette.DangerRed
+                : DarkPalette.WarningAmber;
+            float aDot = DarkPalette.Sf(5.8f, dpi);
+            float aX = area.Right - padX - statusW - DarkPalette.Sf(3f, dpi) - aDot;
+            float aY = y + (row1H - aDot) * 0.5f;
+            using (var aHalo = new SolidBrush(DarkPalette.WithAlpha(alertCol, Math.Min(alpha255, 65))))
+            {
+                float hd = aDot + DarkPalette.Sf(3.4f, dpi);
+                g.FillEllipse(aHalo, aX - DarkPalette.Sf(1.7f, dpi), aY - DarkPalette.Sf(1.7f, dpi), hd, hd);
+            }
+            using (var aBrush = new SolidBrush(DarkPalette.WithAlpha(alertCol, alpha255)))
+            {
+                g.FillEllipse(aBrush, aX, aY, aDot, aDot);
+            }
+            statusW += aDot + DarkPalette.Sf(6f, dpi);
         }
 
         float modelX = badgeRect.Right + DarkPalette.Sf(6f, dpi);

@@ -17,6 +17,7 @@ public enum PillIconKind
     Heatmap,
     Projects,
     Share,
+    ModelHealth,
     MiniHud
 }
 
@@ -40,7 +41,8 @@ public sealed record SegmentItem<T>(
     string? ShortLabel = null,
     Func<Color>? DotColor = null,
     PillIconKind Icon = PillIconKind.None,
-    string? ToolTipText = null);
+    string? ToolTipText = null,
+    Func<Color?>? AlertDotColor = null);
 
 /// <summary>
 /// 主画布容器：离屏缓存应用底色、极光光晕与极客终端点阵背景，
@@ -735,7 +737,11 @@ public sealed class SegmentedPillBar<T> : Control where T : notnull
             ? g.MeasureString(text, measureFont, 260, StringFormat.GenericTypographic).Width
             : 0f;
 
-        return padX * 2f + prefixW + textW;
+        float alertW = item.AlertDotColor?.Invoke().HasValue == true
+            ? DarkPalette.Sf(10f, dpi)
+            : 0f;
+
+        return padX * 2f + prefixW + textW + alertW;
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -815,7 +821,11 @@ public sealed class SegmentedPillBar<T> : Control where T : notnull
                     ? dotSize + gap
                     : 0f;
 
-            float contentW = visualW + textW;
+            Color? alertColor = item.AlertDotColor?.Invoke();
+            float alertDotD = DarkPalette.Sf(5.6f, dpi);
+            float alertTailW = alertColor.HasValue ? (DarkPalette.Sf(4.5f, dpi) + alertDotD) : 0f;
+
+            float contentW = visualW + textW + alertTailW;
             float startX = rect.X + (rect.Width - contentW) * 0.5f;
 
             if (item.Icon != PillIconKind.None)
@@ -855,6 +865,18 @@ public sealed class SegmentedPillBar<T> : Control where T : notnull
                     FormatFlags = StringFormatFlags.NoWrap
                 };
                 g.DrawString(text, font, textBrush, new RectangleF(startX, rect.Y, Math.Max(4f, rect.Right - startX), rect.Height), sf);
+                startX += textW;
+            }
+
+            if (alertColor.HasValue)
+            {
+                float adx = startX + DarkPalette.Sf(4.5f, dpi);
+                float ady = rect.Y + (rect.Height - alertDotD) * 0.5f;
+                float halo = alertDotD + DarkPalette.Sf(3.2f, dpi);
+                using var hb = new SolidBrush(DarkPalette.WithAlpha(alertColor.Value, 65));
+                g.FillEllipse(hb, adx - DarkPalette.Sf(1.6f, dpi), ady - DarkPalette.Sf(1.6f, dpi), halo, halo);
+                using var ab = new SolidBrush(alertColor.Value);
+                g.FillEllipse(ab, adx, ady, alertDotD, alertDotD);
             }
 
             curX += segW + segGap;
@@ -1386,6 +1408,23 @@ public static class PillIconRenderer
                     pts[i] = new PointF(cx + (float)(Math.Cos(angle) * rad), cy + (float)(Math.Sin(angle) * rad));
                 }
                 g.DrawPolygon(pen, pts);
+                break;
+            }
+            case PillIconKind.ModelHealth:
+            {
+                // 极简脉搏心电波形图标（识别度高，与另外 4 个导航图标笔触统一）
+                float midY = r.Y + r.Height * 0.54f;
+                PointF[] pulse =
+                [
+                    new(r.X, midY),
+                    new(r.X + r.Width * 0.24f, midY),
+                    new(r.X + r.Width * 0.38f, r.Y + r.Height * 0.16f),
+                    new(r.X + r.Width * 0.56f, r.Bottom - r.Height * 0.12f),
+                    new(r.X + r.Width * 0.72f, r.Y + r.Height * 0.38f),
+                    new(r.X + r.Width * 0.82f, midY),
+                    new(r.Right, midY)
+                ];
+                g.DrawLines(pen, pulse);
                 break;
             }
             case PillIconKind.MiniHud:

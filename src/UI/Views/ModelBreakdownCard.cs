@@ -31,18 +31,22 @@ public sealed class ModelBreakdownCard : Control
     private readonly List<ModelUsageRow> _sourceRows = [];
     private List<ModelUsageRow> _visibleRows = [];
     private TokenUnitMode _unitMode = TokenUnitMode.Chinese;
+    private CodexHealthStateSnapshot _codexHealth = CodexHealthStateSnapshot.Empty;
 
     private SortKey _sortKey = SortKey.TotalTokens;
     private bool _sortDesc = true;
     private string? _expandedRowKey;
     private int _hoveredRowIndex = -1;
     private int _hoveredHeaderCol = -1;
+    private string? _hoveredHealthModel;
     private string _lastToolTipKey = string.Empty;
 
     private readonly List<(int RowIndex, RectangleF MainRect, RectangleF DrawerRect)> _rowLayouts = [];
+    private readonly List<(string ModelName, RectangleF BadgeRect)> _healthBadgeHits = [];
     private RectangleF[] _colHeaderRects = new RectangleF[7];
 
     public event Action? PreferredHeightChanged;
+    public event Action<string>? CodexModelInspectRequested;
 
     public ModelBreakdownCard(ThemedToolTip? sharedToolTip = null)
     {
@@ -88,6 +92,12 @@ public sealed class ModelBreakdownCard : Control
         RebuildVisibleRows(notifyHeight: true);
     }
 
+    public void UpdateCodexHealth(CodexHealthStateSnapshot healthState)
+    {
+        _codexHealth = healthState ?? CodexHealthStateSnapshot.Empty;
+        Invalidate();
+    }
+
     public void ApplyTheme()
     {
         _searchBox.ApplyTheme();
@@ -124,10 +134,13 @@ public sealed class ModelBreakdownCard : Control
         else
         {
             bodyH = _visibleRows.Count * DarkPalette.Sf(RowLogicalH, dpi);
-            if (_expandedRowKey is not null && _visibleRows.Any(r => GetRowKey(r) == _expandedRowKey))
+            ModelUsageRow? expandedRow = _expandedRowKey is not null
+                ? _visibleRows.FirstOrDefault(r => GetRowKey(r) == _expandedRowKey)
+                : null;
+            if (expandedRow is not null)
             {
-                bool compactDrawer = availableWidth > 0 && availableWidth < DarkPalette.S(920f, dpi);
-                bodyH += DarkPalette.Sf(compactDrawer ? DrawerCompactLogicalH : DrawerLogicalH, dpi);
+                bool compactDrawer = IsCompactDrawerWidth(availableWidth, dpi);
+                bodyH += GetDrawerHeightPx(expandedRow, compactDrawer, dpi);
             }
         }
 
@@ -220,32 +233,71 @@ public sealed class ModelBreakdownCard : Control
             }
         }
 
-        Cursor = (nextHeader >= 0 || nextRow >= 0) ? Cursors.Hand : Cursors.Default;
-        if (nextHeader != _hoveredHeaderCol || nextRow != _hoveredRowIndex)
+        string? nextHealthModel = null;
+        for (int i = 0; i < _healthBadgeHits.Count; i++)
+        {
+            if (_healthBadgeHits[i].BadgeRect.Contains(e.Location))
+            {
+                nextHealthModel = _healthBadgeHits[i].ModelName;
+                break;
+            }
+        }
+
+        Cursor = (nextHeader >= 0 || nextRow >= 0 || nextHealthModel is not null)
+            ? Cursors.Hand
+            : Cursors.Default;
+        if (nextHeader != _hoveredHeaderCol
+            || nextRow != _hoveredRowIndex
+            || !string.Equals(nextHealthModel, _hoveredHealthModel, StringComparison.OrdinalIgnoreCase))
         {
             _hoveredHeaderCol = nextHeader;
             _hoveredRowIndex = nextRow;
+            _hoveredHealthModel = nextHealthModel;
             Invalidate();
         }
 
         if (_toolTip is not null)
         {
-            if (nextRow >= 0 && nextRow < _visibleRows.Count)
+            if (nextHealthModel is not null)
+            {
+                CodexModelHealthView? hv = _codexHealth.TryGetModel(nextHealthModel);
+                string tipKey = $"badge|{nextHealthModel}|{hv?.EffectiveLevel}|{hv?.BadgeText}";
+                if (!string.Equals(tipKey, _lastToolTipKey, StringComparison.Ordinal))
+                {
+                    _lastToolTipKey = tipKey;
+                    string summary = hv?.LatestProbe is { Succeeded: true } lp
+                        ? $"{lp.Headline}（{lp.ProbedAt.ToLocalTime():HH:mm} 实测）"
+                        : (hv?.Passive?.Reason ?? "Codex 健康状态");
+                    _toolTip.SetToolTip(this, $"{nextHealthModel} · {summary}\n点击前往「模型体检」页查看明细或切换档位复测");
+                }
+            }
+            else if (nextRow >= 0 && nextRow < _visibleRows.Count)
             {
                 ModelUsageRow r = _visibleRows[nextRow];
-                string tipKey = $"{r.Tool}|{r.ModelName}|{r.TotalTokens}|{_unitMode}";
+                CodexModelHealthView? health = r.Tool == ToolSource.Codex ? _codexHealth.TryGetModel(r.ModelName) : null;
+                string healthKey = health is null ? string.Empty : $"{health.EffectiveLevel}|{health.BadgeText}|{health.LatestProbe?.ProbedAt.Ticks ?? 0}";
+                string tipKey = $"{r.Tool}|{r.ModelName}|{r.TotalTokens}|{_unitMode}|{healthKey}";
                 if (!string.Equals(tipKey, _lastToolTipKey, StringComparison.Ordinal))
                 {
                     _lastToolTipKey = tipKey;
                     string provider = string.IsNullOrWhiteSpace(r.ProviderHint) ? r.ToolDisplayName : r.ProviderHint;
                     string costStr = r.IsFreeModel ? "Free" : ModelPricingService.FormatUsd(r.EstimatedCostUsd);
+                    string healthLine = string.Empty;
+                    if (health is not null && (health.IsProbing || health.EffectiveLevel is CodexHealthLevel.Suspected or CodexHealthLevel.Degraded || health.LatestProbe is { Succeeded: true }))
+                    {
+                        string statusSummary = health.LatestProbe is { Succeeded: true } lp
+                            ? $"{lp.Headline}（{lp.ProbedAt.ToLocalTime():HH:mm}）"
+                            : (health.Passive?.Reason ?? "可前往「模型体检」验真");
+                        healthLine = $"\n模型体检：{statusSummary}";
+                    }
                     string tip =
                         $"{r.ModelName}\n"
                         + $"来源：{r.ToolDisplayName} · 供应商：{provider}\n"
                         + $"总消耗：{r.TotalTokens:N0} tokens（{r.Calls:N0} 次调用）\n"
                         + $"缓存读取：{r.CacheReadTokens:N0}（命中率 {TokenAggregatorService.FormatPercent(r.CacheHitRate)}）\n"
                         + $"新输入：{r.UncachedInputTokens:N0} · 输出：{r.OutputTokens:N0}（思考 {r.ReasoningTokens:N0}）\n"
-                        + $"等效费用：{costStr} · 缓存已省 {ModelPricingService.FormatUsd(r.CacheSavedUsd)}\n"
+                        + $"等效费用：{costStr} · 缓存已省 {ModelPricingService.FormatUsd(r.CacheSavedUsd)}"
+                        + healthLine + "\n"
                         + "点击行可展开或收起 4 段 Token 构成解剖";
                     _toolTip.SetToolTip(this, tip);
                 }
@@ -261,10 +313,11 @@ public sealed class ModelBreakdownCard : Control
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hoveredHeaderCol != -1 || _hoveredRowIndex != -1)
+        if (_hoveredHeaderCol != -1 || _hoveredRowIndex != -1 || _hoveredHealthModel is not null)
         {
             _hoveredHeaderCol = -1;
             _hoveredRowIndex = -1;
+            _hoveredHealthModel = null;
             Cursor = Cursors.Default;
             Invalidate();
         }
@@ -282,6 +335,16 @@ public sealed class ModelBreakdownCard : Control
         if (e.Button != MouseButtons.Left)
         {
             return;
+        }
+
+        // 0) 点击 Codex 轻状态徽章直接跳转到「模型体检」页并自动预选该模型
+        for (int i = 0; i < _healthBadgeHits.Count; i++)
+        {
+            if (_healthBadgeHits[i].BadgeRect.Contains(e.Location))
+            {
+                CodexModelInspectRequested?.Invoke(_healthBadgeHits[i].ModelName);
+                return;
+            }
         }
 
         // 1) 点击表头排序
@@ -349,9 +412,10 @@ public sealed class ModelBreakdownCard : Control
         float[] colX = ComputeColumnBounds(card, dpi, out float[] colW);
         PaintColumnHeaders(g, card, colHeaderY, colHeaderH, colX, colW, dpi);
 
-        // 3. 模型数据行 + 展开抽屉（跳过滚出视口的不可见行绘制，同时完整维护命中布局）
+        // 3. 模型数据行 + 展开抽屉（跳过滚出视口的不可见行绘制）
         float curY = colHeaderY + colHeaderH;
         _rowLayouts.Clear();
+        _healthBadgeHits.Clear();
         RectangleF visibleBounds = ScrollPerformanceHelper.GetVisibleLocalBounds(this, e.ClipRectangle);
 
         if (_visibleRows.Count == 0)
@@ -365,8 +429,7 @@ public sealed class ModelBreakdownCard : Control
         else
         {
             float rowH = DarkPalette.Sf(RowLogicalH, dpi);
-            bool compactDrawer = card.Width < DarkPalette.Sf(920f, dpi);
-            float drawerH = DarkPalette.Sf(compactDrawer ? DrawerCompactLogicalH : DrawerLogicalH, dpi);
+            bool compactDrawer = IsCompactDrawerWidth(Width, dpi);
 
             for (int i = 0; i < _visibleRows.Count; i++)
             {
@@ -384,6 +447,7 @@ public sealed class ModelBreakdownCard : Control
                 RectangleF drawerRect = RectangleF.Empty;
                 if (isExpanded)
                 {
+                    float drawerH = GetDrawerHeightPx(row, compactDrawer, dpi);
                     drawerRect = new RectangleF(card.X, curY, card.Width, drawerH);
                     if (drawerRect.Bottom >= visibleBounds.Top && drawerRect.Top <= visibleBounds.Bottom)
                     {
@@ -601,21 +665,93 @@ public sealed class ModelBreakdownCard : Control
             g.DrawString(row.ToolDisplayName, font, brush, new RectangleF(tx, rowRect.Y, Math.Max(10f, colX[0] + colW[0] - tx - padH), rowRect.Height), sf);
         }
 
-        // 列 1：模型名 + 展开指示箭头
+        // 列 1：模型名 + (Codex 健康微徽章) + 展开指示箭头
         {
             float chevronW = DarkPalette.Sf(12f, dpi);
             float tx = colX[1] + padH;
-            float maxTextW = Math.Max(20f, colW[1] - padH * 2f - chevronW - DarkPalette.Sf(8f, dpi));
+            float colRight = colX[1] + colW[1] - padH;
+
+            CodexModelHealthView? health = row.Tool == ToolSource.Codex ? _codexHealth.TryGetModel(row.ModelName) : null;
+            bool hasFreshActiveProbe = health?.LatestProbe is { Succeeded: true } fp
+                && (DateTimeOffset.Now - fp.ProbedAt).TotalMinutes <= CodexModelHealthView.ActiveProbeFreshMinutes;
+            // 仅在异常、探测中或近期刚主动实测过时呈现极轻状态徽章，点击直达「模型体检」页
+            bool showHealthBadge = health is not null
+                && (health.IsProbing
+                    || health.EffectiveLevel is CodexHealthLevel.Suspected or CodexHealthLevel.Degraded
+                    || hasFreshActiveProbe);
+            float badgeReserveW = 0f;
+            string badgeLabel = showHealthBadge ? health!.BadgeText : string.Empty;
+            using var badgeFont = DarkPalette.CreateUiPixelFont(9.0f, dpi, FontStyle.Bold);
+            if (showHealthBadge && !string.IsNullOrEmpty(badgeLabel))
+            {
+                float pillW = MeasureSingleLineWidth(g, badgeLabel, badgeFont) + DarkPalette.Sf(17f, dpi);
+                if (colW[1] >= DarkPalette.Sf(190f, dpi))
+                {
+                    badgeReserveW = pillW + DarkPalette.Sf(6f, dpi);
+                }
+                else
+                {
+                    badgeReserveW = DarkPalette.Sf(13f, dpi);
+                    badgeLabel = string.Empty;
+                }
+            }
+
+            float maxTextW = Math.Max(20f, colRight - tx - chevronW - badgeReserveW - DarkPalette.Sf(8f, dpi));
 
             using var font = DarkPalette.CreateUiPixelFont(11.8f, dpi, FontStyle.Bold);
             using var brush = new SolidBrush(DarkPalette.TextPrimary);
             using var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            float measuredW = Math.Min(maxTextW, g.MeasureString(row.ModelName, font, (int)maxTextW + 20, StringFormat.GenericTypographic).Width);
+            float measuredW = Math.Min(maxTextW, MeasureSingleLineWidth(g, row.ModelName, font));
             g.DrawString(row.ModelName, font, brush, new RectangleF(tx, rowRect.Y, maxTextW, rowRect.Height), sf);
 
+            float nextX = tx + measuredW + DarkPalette.Sf(7f, dpi);
+
+            if (showHealthBadge && health is not null)
+            {
+                Color hColor = ResolveHealthColor(health.EffectiveLevel, health.IsProbing);
+                bool badgeHovered = string.Equals(_hoveredHealthModel, row.ModelName, StringComparison.OrdinalIgnoreCase);
+                if (!string.IsNullOrEmpty(badgeLabel))
+                {
+                    float pillW = badgeReserveW - DarkPalette.Sf(6f, dpi);
+                    float pillH = DarkPalette.Sf(17.5f, dpi);
+                    var pillRect = new RectangleF(nextX, cy - pillH * 0.5f, pillW, pillH);
+                    if (pillRect.Right + DarkPalette.Sf(10f, dpi) <= colRight)
+                    {
+                        using (var pBg = new SolidBrush(DarkPalette.WithAlpha(hColor, badgeHovered ? 54 : (DarkPalette.Current.IsLight ? 24 : 32))))
+                        using (var pBd = new Pen(DarkPalette.WithAlpha(hColor, badgeHovered ? 190 : (DarkPalette.Current.IsLight ? 115 : 105)), 0.9f))
+                        {
+                            DarkPalette.FillRoundedRect(g, pBg, pillRect, pillH * 0.5f);
+                            DarkPalette.DrawRoundedRect(g, pBd, pillRect, pillH * 0.5f);
+                        }
+
+                        float dotD = DarkPalette.Sf(5.2f, dpi);
+                        float dotX = pillRect.X + DarkPalette.Sf(5.5f, dpi);
+                        using (var db = new SolidBrush(hColor))
+                        {
+                            g.FillEllipse(db, dotX, cy - dotD * 0.5f, dotD, dotD);
+                        }
+
+                        using var bf = new SolidBrush(hColor);
+                        using var sfB = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+                        g.DrawString(badgeLabel, badgeFont, bf, new RectangleF(dotX + dotD + DarkPalette.Sf(3.5f, dpi), pillRect.Y, pillRect.Width, pillRect.Height), sfB);
+                        _healthBadgeHits.Add((row.ModelName, pillRect));
+                        nextX = pillRect.Right + DarkPalette.Sf(7f, dpi);
+                    }
+                }
+                else if (nextX + DarkPalette.Sf(14f, dpi) <= colRight)
+                {
+                    float dotD = DarkPalette.Sf(6.5f, dpi);
+                    var hitRect = new RectangleF(nextX - DarkPalette.Sf(3f, dpi), cy - DarkPalette.Sf(7f, dpi), dotD + DarkPalette.Sf(6f, dpi), DarkPalette.Sf(14f, dpi));
+                    using var db = new SolidBrush(hColor);
+                    g.FillEllipse(db, nextX, cy - dotD * 0.5f, dotD, dotD);
+                    _healthBadgeHits.Add((row.ModelName, hitRect));
+                    nextX += dotD + DarkPalette.Sf(6f, dpi);
+                }
+            }
+
             // 精致小箭头（展开时旋转 180 度并高亮蓝色）
-            float cx = tx + measuredW + DarkPalette.Sf(8f, dpi);
-            if (cx + DarkPalette.Sf(8f, dpi) <= colX[1] + colW[1] - padH)
+            float cx = nextX + DarkPalette.Sf(1f, dpi);
+            if (cx + DarkPalette.Sf(8f, dpi) <= colRight)
             {
                 float half = DarkPalette.Sf(3.4f, dpi);
                 float dy = DarkPalette.Sf(1.8f, dpi);
@@ -722,8 +858,8 @@ public sealed class ModelBreakdownCard : Control
         var metricWidths = new (float Lw, float Vw)[metrics.Length];
         for (int i = 0; i < metrics.Length; i++)
         {
-            float lw = g.MeasureString(metrics[i].Label, mLabelFont, 120, StringFormat.GenericTypographic).Width + DarkPalette.Sf(3f, dpi);
-            float vw = g.MeasureString(metrics[i].Val, mValFont, 120, StringFormat.GenericTypographic).Width;
+            float lw = MeasureSingleLineWidth(g, metrics[i].Label, mLabelFont) + DarkPalette.Sf(3f, dpi);
+            float vw = MeasureSingleLineWidth(g, metrics[i].Val, mValFont);
             metricWidths[i] = (lw, vw);
             metricsTotalW += lw + vw + (i > 0 ? metricsGap : 0f);
         }
@@ -866,24 +1002,25 @@ public sealed class ModelBreakdownCard : Control
             g.Restore(st);
         }
 
-        // 第 3 行：彩色圆点图例（超出右边界自动折至第 2 行，绝不静默丢项）
+        // 第 3 行：彩色圆点图例（超出右边界自动折至第 2 行）
         float legY = barRect.Bottom + DarkPalette.Sf(11f, dpi);
         float legH = DarkPalette.Sf(17f, dpi);
         float dotD = DarkPalette.Sf(7f, dpi);
         float lx = rect.X + padX;
         float rightBound = rect.Right - padX + 2f;
+        float legendMaxBottom = rect.Bottom - DarkPalette.Sf(4f, dpi);
         using var legFont = DarkPalette.CreateUiPixelFont(10.1f, dpi, FontStyle.Regular);
         using var mutBrush = new SolidBrush(DarkPalette.TextSecondary);
 
         foreach (var seg in segments)
         {
-            float tw = g.MeasureString(seg.Label, legFont, 260, StringFormat.GenericTypographic).Width;
+            float tw = MeasureSingleLineWidth(g, seg.Label, legFont);
             float itemW = dotD + DarkPalette.Sf(5.5f, dpi) + tw;
             if (lx > rect.X + padX + 1f && lx + itemW > rightBound)
             {
                 lx = rect.X + padX;
                 legY += legH + DarkPalette.Sf(3f, dpi);
-                if (legY + legH > rect.Bottom - DarkPalette.Sf(4f, dpi))
+                if (legY + legH > legendMaxBottom)
                 {
                     break;
                 }
@@ -894,6 +1031,50 @@ public sealed class ModelBreakdownCard : Control
             g.DrawString(seg.Label, legFont, mutBrush, new RectangleF(lx + dotD + DarkPalette.Sf(5.5f, dpi), legY, tw + 4f, legH), sfL);
             lx += itemW + DarkPalette.Sf(16f, dpi);
         }
+    }
+
+    /// <summary>
+    /// 供布局高度计算与 OnPaint 共同使用的窄抽屉宽度判定，彻底消除 S(920, dpi) 临界点 1px 差异导致的裁切。
+    /// </summary>
+    public static bool IsCompactDrawerWidth(int controlWidth, int dpi)
+    {
+        return controlWidth > 0 && controlWidth <= DarkPalette.S(920f, dpi);
+    }
+
+    private static float MeasureSingleLineWidth(Graphics g, string text, Font font)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return 0f;
+        }
+
+        using var sf = new StringFormat(StringFormat.GenericTypographic)
+        {
+            FormatFlags = StringFormatFlags.NoWrap
+        };
+        return g.MeasureString(text, font, PointF.Empty, sf).Width;
+    }
+
+    private static float GetDrawerHeightPx(ModelUsageRow row, bool compactDrawer, int dpi)
+    {
+        float baseH = compactDrawer ? DrawerCompactLogicalH : DrawerLogicalH;
+        return DarkPalette.Sf(baseH, dpi);
+    }
+
+    private static Color ResolveHealthColor(CodexHealthLevel level, bool isProbing)
+    {
+        if (isProbing)
+        {
+            return DarkPalette.CyanAccent;
+        }
+
+        return level switch
+        {
+            CodexHealthLevel.Healthy => DarkPalette.Current.IsLight ? DarkPalette.CacheHigh : DarkPalette.LiveGreen,
+            CodexHealthLevel.Suspected => DarkPalette.WarningAmber,
+            CodexHealthLevel.Degraded => DarkPalette.DangerRed,
+            _ => DarkPalette.TextMuted
+        };
     }
 
     private static void PaintCacheRateCell(Graphics g, RectangleF cell, ModelUsageRow row, int dpi)

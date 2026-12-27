@@ -165,6 +165,11 @@ public sealed class TokenAggregatorService
         _indexCache?.Flush(forceImmediate: true);
     }
 
+    public IReadOnlyList<CodexPassiveTurnSample> GetCodexRecentTurnSamples(int maxFiles = 18, int maxSamplesPerFile = 18)
+    {
+        return _codexCollector.CollectRecentTurnSamples(maxFiles, maxSamplesPerFile);
+    }
+
     public TokenSnapshot QueryCached(TimeRangePreset range)
     {
         return BuildSnapshot(_dataset, range, toolFilter: null, nowOverride: null);

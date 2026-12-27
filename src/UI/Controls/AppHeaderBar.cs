@@ -36,6 +36,8 @@ public sealed class AppHeaderBar : Panel
     private readonly RefreshIconButton _refreshButton;
 
     private string _statusBadgeText = "同步本地日志...";
+    private string _codexHealthBannerText = "Codex 模型目录就绪";
+    private Color? _codexAlertColor;
     private bool _suppressEvents;
     private Rectangle _pulseInvalidateRect = Rectangle.Empty;
     private int _dividerX = -1;
@@ -116,13 +118,14 @@ public sealed class AppHeaderBar : Panel
         _closeButton.Click += (_, _) => CloseRequested?.Invoke();
         _toolTip.SetToolTip(_closeButton, "关闭面板（继续托盘常驻）");
 
-        // 4 个主导航页签
+        // 5 个主导航页签
         _tabSelector = new SegmentedPillBar<DashboardTab>(
             [
-                new SegmentItem<DashboardTab>(DashboardTab.Overview, "总览", "总览", Icon: PillIconKind.Overview, ToolTipText: "核心指标、趋势图与模型明细"),
-                new SegmentItem<DashboardTab>(DashboardTab.Heatmap, "热力图", "热力图", Icon: PillIconKind.Heatmap, ToolTipText: "52 周算力贡献与 24 小时高峰分布"),
-                new SegmentItem<DashboardTab>(DashboardTab.Projects, "项目与会话", "项目", Icon: PillIconKind.Projects, ToolTipText: "工作区算力归因与活跃 Agent 会话"),
-                new SegmentItem<DashboardTab>(DashboardTab.Share, "算力战绩卡", "战绩卡", Icon: PillIconKind.Share, ToolTipText: "生成与复制本地 AI 算力战绩卡片")
+                new SegmentItem<DashboardTab>(DashboardTab.Overview, "总览", "总览", Icon: PillIconKind.Overview, ToolTipText: "核心指标、趋势图与模型明细 (Ctrl+1)"),
+                new SegmentItem<DashboardTab>(DashboardTab.Heatmap, "热力图", "热力图", Icon: PillIconKind.Heatmap, ToolTipText: "52 周算力贡献与 24 小时高峰分布 (Ctrl+2)"),
+                new SegmentItem<DashboardTab>(DashboardTab.Projects, "项目与会话", "项目", Icon: PillIconKind.Projects, ToolTipText: "工作区算力归因与活跃 Agent 会话 (Ctrl+3)"),
+                new SegmentItem<DashboardTab>(DashboardTab.Share, "算力战绩卡", "战绩卡", Icon: PillIconKind.Share, ToolTipText: "生成与复制本地 AI 算力战绩卡片 (Ctrl+4)"),
+                new SegmentItem<DashboardTab>(DashboardTab.ModelHealth, "模型体检", "体检", Icon: PillIconKind.ModelHealth, ToolTipText: "手动选择 GPT / Codex 模型与思考档位进行降智检测与对比 (Ctrl+5)", AlertDotColor: () => _codexAlertColor)
             ],
             DashboardTab.Overview,
             _toolTip)
@@ -132,6 +135,7 @@ public sealed class AppHeaderBar : Panel
         };
         _tabSelector.SelectionChanged += tab =>
         {
+            SyncTabFilterVisibility();
             if (!_suppressEvents)
             {
                 TabChanged?.Invoke(tab);
@@ -166,7 +170,7 @@ public sealed class AppHeaderBar : Panel
                 new SegmentItem<ToolFilterOption>(ToolFilterOption.All, "全部", "全部"),
                 new SegmentItem<ToolFilterOption>(ToolFilterOption.Antigravity, "AGY", "AGY", () => DarkPalette.ToolAntigravity, ToolTipText: "仅查看 Antigravity"),
                 new SegmentItem<ToolFilterOption>(ToolFilterOption.Codex, "Codex", "CDX", () => DarkPalette.ToolCodex, ToolTipText: "仅查看 Codex"),
-                new SegmentItem<ToolFilterOption>(ToolFilterOption.Dsh, "dsh", "dsh", () => DarkPalette.ToolDsh, ToolTipText: "仅查看 dsh / Magpie"),
+                new SegmentItem<ToolFilterOption>(ToolFilterOption.Dsh, "DSH", "DSH", () => DarkPalette.ToolDsh, ToolTipText: "仅查看 DSH / Magpie"),
                 new SegmentItem<ToolFilterOption>(ToolFilterOption.ClaudeCode, "Claude", "CLD", () => DarkPalette.ToolClaudeCode, ToolTipText: "仅查看 Claude Code")
             ],
             ToolFilterOption.All,
@@ -287,6 +291,33 @@ public sealed class AppHeaderBar : Panel
         {
             _suppressEvents = false;
         }
+
+        SyncTabFilterVisibility();
+    }
+
+    public void SetCodexHealthBanner(string bannerText, Color? alertDotColor)
+    {
+        bool changed = !string.Equals(_codexHealthBannerText, bannerText, StringComparison.Ordinal)
+            || _codexAlertColor != alertDotColor;
+        _codexHealthBannerText = bannerText;
+        _codexAlertColor = alertDotColor;
+        if (changed)
+        {
+            LayoutChildren();
+            _tabSelector.Invalidate();
+            Invalidate();
+        }
+    }
+
+    private void SyncTabFilterVisibility()
+    {
+        bool isHealthTab = _tabSelector.SelectedValue == DashboardTab.ModelHealth;
+        bool showStatsFilters = !isHealthTab;
+        if (_rangeSelector.Visible != showStatsFilters) _rangeSelector.Visible = showStatsFilters;
+        if (_toolSelector.Visible != showStatsFilters) _toolSelector.Visible = showStatsFilters;
+        if (_unitButton.Visible != showStatsFilters) _unitButton.Visible = showStatsFilters;
+        LayoutChildren();
+        Invalidate();
     }
 
     public void SetUnitModeWithoutNotify(TokenUnitMode mode)
@@ -384,13 +415,14 @@ public sealed class AppHeaderBar : Panel
         int themeX = Math.Max(themeMinLeft, curRight - themeSize.Width);
         _themeSelector.Bounds = new Rectangle(themeX, row1Top, Math.Max(40, curRight - themeX), ctrlH1);
 
-        // ===== 第 2 行：左侧 4 导航页签 | 右侧时间范围 + 工具筛选 + 单位 + 刷新 =====
+        // ===== 第 2 行：左侧 5 导航页签 | 右侧时间范围 + 工具筛选 + 单位 + 刷新（体检页自动切换轻量状态胶囊） =====
         int row2Top = DarkPalette.S(50f, dpi);
         int ctrlH2 = DarkPalette.S(32f, dpi);
-        bool compactRow2 = w < DarkPalette.S(980f, dpi);
+        bool isHealthTab = _tabSelector.SelectedValue == DashboardTab.ModelHealth;
+        bool compactRow2 = w < DarkPalette.S(1050f, dpi);
 
         _tabSelector.Density = compactRow2 ? PillDisplayDensity.Short : PillDisplayDensity.Full;
-        _tabSelector.HorizontalItemPadPx = compactRow2 ? 8.5f : 11.5f;
+        _tabSelector.HorizontalItemPadPx = compactRow2 ? 8.2f : 10.6f;
         Size tabSize = _tabSelector.GetPreferredBarSize(ctrlH2);
         _tabSelector.Bounds = new Rectangle(padX, row2Top, tabSize.Width, ctrlH2);
 
@@ -399,22 +431,25 @@ public sealed class AppHeaderBar : Panel
         _refreshButton.Bounds = new Rectangle(r2Right - refreshS, row2Top, refreshS, ctrlH2);
         r2Right = _refreshButton.Left - DarkPalette.S(6f, dpi);
 
-        Size unitSize = _unitButton.GetPreferredButtonSize(ctrlH2);
-        int unitW = Math.Max(DarkPalette.S(54f, dpi), unitSize.Width);
-        _unitButton.Bounds = new Rectangle(r2Right - unitW, row2Top, unitW, ctrlH2);
-        r2Right = _unitButton.Left - DarkPalette.S(6f, dpi);
+        if (!isHealthTab)
+        {
+            Size unitSize = _unitButton.GetPreferredButtonSize(ctrlH2);
+            int unitW = Math.Max(DarkPalette.S(54f, dpi), unitSize.Width);
+            _unitButton.Bounds = new Rectangle(r2Right - unitW, row2Top, unitW, ctrlH2);
+            r2Right = _unitButton.Left - DarkPalette.S(6f, dpi);
 
-        _toolSelector.Density = compactRow2 ? PillDisplayDensity.Short : PillDisplayDensity.Full;
-        _toolSelector.HorizontalItemPadPx = compactRow2 ? 7f : 8.5f;
-        Size toolSize = _toolSelector.GetPreferredBarSize(ctrlH2);
-        _toolSelector.Bounds = new Rectangle(r2Right - toolSize.Width, row2Top, toolSize.Width, ctrlH2);
-        r2Right = _toolSelector.Left - DarkPalette.S(6f, dpi);
+            _toolSelector.Density = compactRow2 ? PillDisplayDensity.Short : PillDisplayDensity.Full;
+            _toolSelector.HorizontalItemPadPx = compactRow2 ? 6.8f : 8.2f;
+            Size toolSize = _toolSelector.GetPreferredBarSize(ctrlH2);
+            _toolSelector.Bounds = new Rectangle(r2Right - toolSize.Width, row2Top, toolSize.Width, ctrlH2);
+            r2Right = _toolSelector.Left - DarkPalette.S(6f, dpi);
 
-        _rangeSelector.Density = compactRow2 ? PillDisplayDensity.Short : PillDisplayDensity.Full;
-        _rangeSelector.HorizontalItemPadPx = compactRow2 ? 7.5f : 9f;
-        Size rangeSize = _rangeSelector.GetPreferredBarSize(ctrlH2);
-        int rangeX = Math.Max(_tabSelector.Right + DarkPalette.S(8f, dpi), r2Right - rangeSize.Width);
-        _rangeSelector.Bounds = new Rectangle(rangeX, row2Top, Math.Max(60, r2Right - rangeX), ctrlH2);
+            _rangeSelector.Density = compactRow2 ? PillDisplayDensity.Short : PillDisplayDensity.Full;
+            _rangeSelector.HorizontalItemPadPx = compactRow2 ? 7.2f : 8.8f;
+            Size rangeSize = _rangeSelector.GetPreferredBarSize(ctrlH2);
+            int rangeX = Math.Max(_tabSelector.Right + DarkPalette.S(8f, dpi), r2Right - rangeSize.Width);
+            _rangeSelector.Bounds = new Rectangle(rangeX, row2Top, Math.Max(60, r2Right - rangeX), ctrlH2);
+        }
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -546,6 +581,51 @@ public sealed class AppHeaderBar : Panel
                 DarkPalette.FillRoundedRect(g, bg, stRect, pillH * 0.5f);
                 DarkPalette.DrawRoundedRect(g, bd, stRect, pillH * 0.5f);
                 g.DrawString(badgeStr, statusFont, fg, stRect, sfC);
+            }
+        }
+
+        // ===== 第 2 行右侧（仅在「模型体检」页签时绘制专属环境摘要胶囊） =====
+        if (_tabSelector.SelectedValue == DashboardTab.ModelHealth && !string.IsNullOrWhiteSpace(_codexHealthBannerText))
+        {
+            float row2Y = DarkPalette.Sf(50f, dpi);
+            float ctrlH2 = DarkPalette.Sf(32f, dpi);
+            float availLeft = _tabSelector.Right + DarkPalette.Sf(12f, dpi);
+            float availRight = _refreshButton.Left - DarkPalette.Sf(8f, dpi);
+            float availW = availRight - availLeft;
+            if (availW >= DarkPalette.Sf(110f, dpi))
+            {
+                using var bFont = DarkPalette.CreateUiPixelFont(10.3f, dpi, FontStyle.Bold);
+                using var sfNoWrap = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap };
+                float textW = g.MeasureString(_codexHealthBannerText, bFont, PointF.Empty, sfNoWrap).Width;
+                float bannerDotD = DarkPalette.Sf(6.5f, dpi);
+                float pillW = Math.Min(availW, textW + bannerDotD + DarkPalette.Sf(24f, dpi));
+                float pillH = DarkPalette.Sf(26f, dpi);
+                var pillRect = new RectangleF(availRight - pillW, row2Y + (ctrlH2 - pillH) * 0.5f, pillW, pillH);
+
+                Color dotCol = _codexAlertColor ?? DarkPalette.ToolCodex;
+                using (var bg = new SolidBrush(DarkPalette.SubtleBg))
+                using (var bd = new Pen(DarkPalette.Border, 1f))
+                {
+                    DarkPalette.FillRoundedRect(g, bg, pillRect, DarkPalette.Sf(DarkPalette.ControlRadius, dpi));
+                    DarkPalette.DrawRoundedRect(g, bd, pillRect, DarkPalette.Sf(DarkPalette.ControlRadius, dpi));
+                }
+
+                float dx = pillRect.X + DarkPalette.Sf(9f, dpi);
+                float dy = pillRect.Y + (pillH - bannerDotD) * 0.5f;
+                using (var db = new SolidBrush(dotCol))
+                {
+                    g.FillEllipse(db, dx, dy, bannerDotD, bannerDotD);
+                }
+
+                using var fg = new SolidBrush(DarkPalette.TextSecondary);
+                using var sfClip = new StringFormat(StringFormat.GenericTypographic)
+                {
+                    Alignment = StringAlignment.Near,
+                    LineAlignment = StringAlignment.Center,
+                    Trimming = StringTrimming.EllipsisCharacter,
+                    FormatFlags = StringFormatFlags.NoWrap
+                };
+                g.DrawString(_codexHealthBannerText, bFont, fg, new RectangleF(dx + bannerDotD + DarkPalette.Sf(6f, dpi), pillRect.Y, Math.Max(20f, pillRect.Right - (dx + bannerDotD + DarkPalette.Sf(12f, dpi))), pillH), sfClip);
             }
         }
     }

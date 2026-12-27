@@ -26,6 +26,7 @@ public sealed class OverviewPageView : Panel
     private bool _layoutSuspended;
 
     public event Action? BudgetEditRequested;
+    public event Action<string>? CodexModelInspectRequested;
 
     public OverviewPageView(ThemedToolTip sharedToolTip)
     {
@@ -42,6 +43,7 @@ public sealed class OverviewPageView : Panel
         _chartsRow.BudgetEditRequested += () => BudgetEditRequested?.Invoke();
         _modelTableCard = new ModelBreakdownCard(sharedToolTip);
         _modelTableCard.PreferredHeightChanged += () => LayoutSections();
+        _modelTableCard.CodexModelInspectRequested += model => CodexModelInspectRequested?.Invoke(model);
 
         _scrollBar = new SlimPageScrollBar
         {
@@ -84,6 +86,12 @@ public sealed class OverviewPageView : Panel
             _layoutSuspended = false;
         }
 
+        LayoutSections();
+    }
+
+    public void UpdateCodexHealth(CodexHealthStateSnapshot healthState)
+    {
+        _modelTableCard.UpdateCodexHealth(healthState);
         LayoutSections();
     }
 

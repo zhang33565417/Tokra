@@ -39,10 +39,11 @@ public enum AppThemeSkin
 
 public enum DashboardTab
 {
-    Overview,  // 总览
-    Heatmap,   // 热力图
-    Projects,  // 项目与会话
-    Share      // 算力战绩卡
+    Overview,    // 总览
+    Heatmap,     // 热力图
+    Projects,    // 项目与会话
+    Share,       // 算力战绩卡
+    ModelHealth  // 模型体检
 }
 
 public enum HudPinMode

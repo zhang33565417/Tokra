@@ -12,6 +12,7 @@ using Tokra.Models;
 using Tokra.Services;
 using Tokra.Theme;
 using Tokra.UI;
+using Tokra.UI.Controls;
 using Tokra.UI.Win32;
 
 namespace Tokra;
@@ -369,6 +370,44 @@ internal static class Program
                 PumpUi(80);
                 CaptureFormToPng(dashboard, Path.Combine(outputDir, "stage5-projects-narrow-sessions.png"));
 
+                // 阶段 6：模型体检页签（曜石 / 极客终端 / 晨纸 / 840x540 窄屏）
+                var capInspector = new CodexConfigInspector();
+                var capStore = new CodexHealthStore();
+                CodexEffectiveConfig capCfg = capInspector.Inspect();
+                var capSamples = service.GetCodexRecentTurnSamples();
+                var capCatalog = capInspector.LoadModelCatalog(capCfg);
+                var capHealth = CodexPassiveHealthAnalyzer.BuildSnapshot(
+                    capCfg, allTime, today, capSamples, capStore, catalogModels: capCatalog);
+                dashboard.UpdateCodexHealth(capHealth);
+                dashboard.SelectTab(DashboardTab.ModelHealth);
+                dashboard.ScrollModelHealthForCapture(toBottom: false);
+
+                DarkPalette.ApplySkin(AppThemeSkin.Obsidian);
+                dashboard.PrepareForCapture(1200, 800);
+                PumpUi(100);
+                CaptureFormToPng(dashboard, Path.Combine(outputDir, "stage6-health-obsidian.png"));
+
+                dashboard.ScrollModelHealthForCapture(toBottom: true);
+                PumpUi(80);
+                CaptureFormToPng(dashboard, Path.Combine(outputDir, "stage6-health-obsidian-bottom.png"));
+
+                DarkPalette.ApplySkin(AppThemeSkin.Terminal);
+                dashboard.ScrollModelHealthForCapture(toBottom: false);
+                dashboard.PrepareForCapture(1200, 800);
+                PumpUi(100);
+                CaptureFormToPng(dashboard, Path.Combine(outputDir, "stage6-health-terminal.png"));
+
+                DarkPalette.ApplySkin(AppThemeSkin.Paper);
+                dashboard.PrepareForCapture(1200, 800);
+                PumpUi(100);
+                CaptureFormToPng(dashboard, Path.Combine(outputDir, "stage6-health-paper.png"));
+
+                DarkPalette.ApplySkin(AppThemeSkin.Obsidian);
+                dashboard.PrepareForCapture(840, 540);
+                dashboard.ScrollModelHealthForCapture(toBottom: false);
+                PumpUi(100);
+                CaptureFormToPng(dashboard, Path.Combine(outputDir, "stage6-health-narrow.png"));
+
                 // 新版 ThemedToolTip 多主题实拍画廊（Obsidian / Terminal / Paper / WarmSand）
                 CaptureTooltipShowcase(dashboard, today, AppThemeSkin.Obsidian, Path.Combine(outputDir, "tooltip-obsidian.png"));
                 CaptureTooltipShowcase(dashboard, today, AppThemeSkin.Terminal, Path.Combine(outputDir, "tooltip-terminal.png"));
@@ -379,7 +418,7 @@ internal static class Program
                 dashboard.Close();
             }
 
-            Console.WriteLine($"[PASS] 已成功输出 31 张界面截图（含新版 Tooltip 多主题预览）至：{Path.GetFullPath(outputDir)}");
+            Console.WriteLine($"[PASS] 已成功输出 36 张界面截图（含新版模型体检页与 Tooltip 画廊）至：{Path.GetFullPath(outputDir)}");
             return 0;
         }
         catch (Exception ex)
@@ -817,6 +856,9 @@ internal static class Program
         private readonly CollectorIndexCache _indexCache;
         private readonly TokenAggregatorService _aggregator;
         private readonly LocalUsageWatcher _usageWatcher;
+        private readonly CodexConfigInspector _codexConfigInspector;
+        private readonly CodexHealthStore _codexHealthStore;
+        private readonly CodexRouteProbeService _codexProbeService;
         private readonly TrayController _tray;
         private readonly FloatingCapsuleForm _capsule;
         private DetailDashboardForm? _dashboard;
@@ -824,9 +866,18 @@ internal static class Program
         private volatile bool _dashboardActive;
         private readonly System.Windows.Forms.Timer _refreshTimer;
         private readonly CancellationTokenSource _shutdownCts = new();
+        private CancellationTokenSource? _activeProbeCts;
         private readonly EventWaitHandle? _activateEvent;
         private readonly Thread? _activateListenerThread;
 
+        private CodexHealthStateSnapshot _codexHealthState = CodexHealthStateSnapshot.Empty;
+        private CodexEffectiveConfig _cachedCodexConfig = CodexEffectiveConfig.Empty(string.Empty);
+        private IReadOnlyList<CodexCatalogModel> _cachedCodexCatalog = Array.Empty<CodexCatalogModel>();
+        private IReadOnlyList<CodexPassiveTurnSample> _cachedCodexRecentSamples = Array.Empty<CodexPassiveTurnSample>();
+        private volatile string? _probingCodexModel;
+        private volatile string? _probingCodexEffort;
+        private DateTimeOffset? _probingStartedAt;
+        private int _codexHealthEpoch;
         private bool _isRefreshing;
         private bool _exiting;
         private bool _initialTrimDone;
@@ -846,6 +897,9 @@ internal static class Program
             _indexCache = new CollectorIndexCache(persistDebounceMs: 30_000);
             _aggregator = new TokenAggregatorService(dataPaths, _indexCache);
             _usageWatcher = new LocalUsageWatcher(dataPaths);
+            _codexConfigInspector = new CodexConfigInspector();
+            _codexHealthStore = new CodexHealthStore();
+            _codexProbeService = new CodexRouteProbeService(_codexConfigInspector, _codexHealthStore);
 
             _tray = new TrayController(BuildTrayMenuState());
             _capsule = new FloatingCapsuleForm(_tray.ContextMenu);
@@ -1012,6 +1066,12 @@ internal static class Program
             };
             form.ToggleCapsuleRequested += ToggleCapsuleVisibility;
             form.RefreshRequested += () => _ = RefreshDataAsync();
+            form.CodexProbeRequested += (model, effort) => _ = TriggerCodexProbeAsync(model, effort);
+            form.CodexProbeCancelRequested += CancelActiveCodexProbe;
+            form.CodexSetBaselineRequested += (model, effort) => _ = LockCodexBaselineAsync(model, effort);
+            form.CodexClearBaselineRequested += (model, effort) => _ = ClearCodexBaselineAsync(model, effort);
+            form.CodexClearProbeHistoryRequested += () => _ = ClearCodexProbeHistoryAsync();
+            form.CodexRefreshCatalogRequested += () => _ = RefreshCodexCatalogAsync();
             form.CloseRequested += CloseDashboardToFreeMemory;
             void UpdateTrimState(object? sender, EventArgs e)
             {
@@ -1021,6 +1081,7 @@ internal static class Program
             form.Resize += UpdateTrimState;
             form.SetCapsuleVisibleState(_settings.CapsuleVisible);
             form.SetRefreshing(_isRefreshing);
+            form.UpdateCodexHealth(_codexHealthState);
             _dashboard = form;
             return form;
         }
@@ -1333,12 +1394,50 @@ internal static class Program
                     ? dashboardSnap
                     : _aggregator.GetTodaySnapshot();
 
+                TokenSnapshot allTimeSnap = activeRange == TimeRangePreset.AllTime && activeFilter is null
+                    ? dashboardSnap
+                    : _aggregator.QueryCached(TimeRangePreset.AllTime);
+
+                int epochBefore = _codexHealthEpoch;
+                string? probingAtStart = _probingCodexModel;
+                string? probingEffortAtStart = _probingCodexEffort;
+                DateTimeOffset? probingStartedAt = _probingStartedAt;
+                var (freshCfg, freshCatalog, freshSamples, computedHealth) = await Task.Run(
+                    () => CollectAndBuildCodexHealth(allTimeSnap, todaySnap, probingAtStart, probingEffortAtStart, probingStartedAt),
+                    ct);
+
+                if (_exiting || ct.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _cachedCodexConfig = freshCfg;
+                _cachedCodexCatalog = freshCatalog;
+                _cachedCodexRecentSamples = freshSamples;
+
+                // 若后台扫描期间发生过快检启停或锁基线操作，使用当前最新状态纯内存重算，防止过期快照覆盖锁死 UI
+                CodexHealthStateSnapshot healthState = _codexHealthEpoch == epochBefore
+                    ? computedHealth
+                    : CodexPassiveHealthAnalyzer.BuildSnapshot(
+                        _cachedCodexConfig,
+                        allTimeSnap,
+                        todaySnap,
+                        _cachedCodexRecentSamples,
+                        _codexHealthStore,
+                        _probingCodexModel,
+                        catalogModels: _cachedCodexCatalog,
+                        probingEffort: _probingCodexEffort,
+                        probingStartedAt: _probingStartedAt);
+
+                _codexHealthState = healthState;
                 _capsule.UpdateSnapshot(todaySnap);
+                _capsule.UpdateCodexHealth(healthState.HudIndicator);
                 _tray.UpdateSummary(todaySnap, _settings.UnitMode, _settings.HudClickThrough);
 
                 if (_dashboard is { IsDisposed: false } d2)
                 {
                     d2.UpdateSnapshot(dashboardSnap);
+                    d2.UpdateCodexHealth(healthState);
 
                     if (d2.SelectedRange != activeRange || d2.SelectedToolFilter != activeFilter)
                     {
@@ -1376,6 +1475,334 @@ internal static class Program
                 {
                     d3.SetRefreshing(false);
                 }
+            }
+        }
+
+        private (CodexEffectiveConfig Config, IReadOnlyList<CodexCatalogModel> Catalog, IReadOnlyList<CodexPassiveTurnSample> Samples, CodexHealthStateSnapshot Snapshot)
+            CollectAndBuildCodexHealth(
+                TokenSnapshot? allTimeSnap,
+                TokenSnapshot? todaySnap,
+                string? probingModelName,
+                string? probingEffort,
+                DateTimeOffset? probingStartedAt)
+        {
+            CodexEffectiveConfig cfg = _codexConfigInspector.Inspect();
+            var catalog = _codexConfigInspector.LoadModelCatalog(cfg);
+            var recentSamples = _aggregator.GetCodexRecentTurnSamples();
+            var snapshot = CodexPassiveHealthAnalyzer.BuildSnapshot(
+                cfg,
+                allTimeSnap,
+                todaySnap,
+                recentSamples,
+                _codexHealthStore,
+                probingModelName,
+                catalogModels: catalog,
+                probingEffort: probingEffort,
+                probingStartedAt: probingStartedAt);
+            return (cfg, catalog, recentSamples, snapshot);
+        }
+
+        /// <summary>
+        /// 纯内存 0ms 合成最新 Codex 健康状态（严禁在 WinForms UI 线程同步扫盘或遍历 PATH）。
+        /// </summary>
+        private void RefreshCodexHealthUiFromMemory()
+        {
+            if (_exiting)
+            {
+                return;
+            }
+
+            try
+            {
+                TokenSnapshot allTimeSnap = _aggregator.QueryCached(TimeRangePreset.AllTime);
+                TokenSnapshot todaySnap = _aggregator.GetTodaySnapshot();
+                _codexHealthState = CodexPassiveHealthAnalyzer.BuildSnapshot(
+                    _cachedCodexConfig,
+                    allTimeSnap,
+                    todaySnap,
+                    _cachedCodexRecentSamples,
+                    _codexHealthStore,
+                    _probingCodexModel,
+                    catalogModels: _cachedCodexCatalog,
+                    probingEffort: _probingCodexEffort,
+                    probingStartedAt: _probingStartedAt);
+            }
+            catch
+            {
+                _codexHealthState = CodexPassiveHealthAnalyzer.BuildSnapshot(
+                    _cachedCodexConfig,
+                    allTimeSnapshot: null,
+                    todaySnapshot: null,
+                    _cachedCodexRecentSamples,
+                    _codexHealthStore,
+                    _probingCodexModel,
+                    catalogModels: _cachedCodexCatalog,
+                    probingEffort: _probingCodexEffort,
+                    probingStartedAt: _probingStartedAt);
+            }
+
+            _capsule.UpdateCodexHealth(_codexHealthState.HudIndicator);
+            if (_dashboard is { IsDisposed: false } d)
+            {
+                d.UpdateCodexHealth(_codexHealthState);
+            }
+        }
+
+        private async Task RefreshCodexCatalogAsync()
+        {
+            if (_exiting)
+            {
+                return;
+            }
+
+            try
+            {
+                var (cfg, catalog, samples) = await Task.Run(() =>
+                {
+                    var c = _codexConfigInspector.Inspect();
+                    var cat = _codexConfigInspector.LoadModelCatalog(c);
+                    var smp = _aggregator.GetCodexRecentTurnSamples();
+                    return (c, cat, smp);
+                }, _shutdownCts.Token);
+
+                if (_exiting)
+                {
+                    return;
+                }
+
+                _cachedCodexConfig = cfg;
+                _cachedCodexCatalog = catalog;
+                _cachedCodexRecentSamples = samples;
+                _codexHealthEpoch++;
+                RefreshCodexHealthUiFromMemory();
+
+                _dashboard?.ShowModelHealthToast(
+                    "已同步本机 Codex 模型目录",
+                    $"共加载 {catalog.Count} 个模型（通道：{cfg.ChannelDisplayLabel}）",
+                    ToastSeverity.Success,
+                    durationMs: 2400);
+            }
+            catch (OperationCanceledException)
+            {
+                // 忽略退出取消
+            }
+        }
+
+        private async Task LockCodexBaselineAsync(string modelName, string effort)
+        {
+            if (_exiting || string.IsNullOrWhiteSpace(modelName))
+            {
+                return;
+            }
+
+            CodexModelHealthView? view = _codexHealthState.TryGetModel(modelName);
+            CodexProbeResult? exactProbe = _codexHealthStore.GetLatestProbe(modelName, effort);
+            CodexBaselineLockOutcome outcome;
+            try
+            {
+                outcome = await Task.Run(
+                    () => _codexProbeService.LockFullBloodBaseline(modelName, view?.Passive, exactProbe ?? view?.LatestProbe, explicitEffort: effort),
+                    _shutdownCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                outcome = new CodexBaselineLockOutcome(false, null, $"锁定基线失败：{ex.Message}");
+            }
+
+            if (_exiting)
+            {
+                return;
+            }
+
+            _codexHealthEpoch++;
+            RefreshCodexHealthUiFromMemory();
+
+            string title = outcome.Succeeded && outcome.Baseline is not null
+                ? $"已锁定 {outcome.Baseline.ModelName} ({outcome.Baseline.ReasoningEffort}) 满血基线"
+                : "未锁定满血基线";
+            ToastSeverity sev = outcome.Succeeded ? ToastSeverity.Success : ToastSeverity.Warning;
+            _dashboard?.ShowModelHealthToast(title, outcome.Message, sev, durationMs: outcome.Succeeded ? 3000 : 4200);
+        }
+
+        private async Task ClearCodexBaselineAsync(string modelName, string effort)
+        {
+            if (_exiting || string.IsNullOrWhiteSpace(modelName))
+            {
+                return;
+            }
+
+            bool ok = await Task.Run(() => _codexHealthStore.RemoveBaseline(modelName, effort), _shutdownCts.Token);
+            if (_exiting)
+            {
+                return;
+            }
+
+            _codexHealthEpoch++;
+            RefreshCodexHealthUiFromMemory();
+            _dashboard?.ShowModelHealthToast(
+                ok ? "已清除满血基线" : "清除基线失败",
+                ok ? $"{modelName} ({effort}) 的锁定基线已移除。" : "文件暂时被占用，请稍后重试。",
+                ok ? ToastSeverity.Info : ToastSeverity.Warning,
+                durationMs: 2600);
+        }
+
+        private async Task ClearCodexProbeHistoryAsync()
+        {
+            if (_exiting)
+            {
+                return;
+            }
+
+            bool ok = await Task.Run(() => _codexHealthStore.ClearRecentProbes(), _shutdownCts.Token);
+            if (_exiting)
+            {
+                return;
+            }
+
+            _codexHealthEpoch++;
+            RefreshCodexHealthUiFromMemory();
+            _dashboard?.ShowModelHealthToast(
+                ok ? "已清空实测对比记录" : "清空记录失败",
+                ok ? "已锁定的个人满血基线不受影响。" : "文件暂时被占用，请稍后重试。",
+                ok ? ToastSeverity.Info : ToastSeverity.Warning,
+                durationMs: 2400);
+        }
+
+        private void CancelActiveCodexProbe()
+        {
+            try
+            {
+                _activeProbeCts?.Cancel();
+            }
+            catch
+            {
+                // 忽略已释放竞态
+            }
+        }
+
+        private async Task TriggerCodexProbeAsync(string modelSlug, string effort)
+        {
+            if (_exiting || !string.IsNullOrWhiteSpace(_probingCodexModel) || string.IsNullOrWhiteSpace(modelSlug))
+            {
+                return;
+            }
+
+            CodexEffectiveConfig cfg = _cachedCodexConfig.ConfigFound
+                ? _cachedCodexConfig
+                : await Task.Run(() => _codexConfigInspector.Inspect(), _shutdownCts.Token);
+            if (_exiting)
+            {
+                return;
+            }
+
+            _cachedCodexConfig = cfg;
+
+            string targetModel = modelSlug.Trim();
+            string targetEffort = string.IsNullOrWhiteSpace(effort) ? "medium" : effort.Trim().ToLowerInvariant();
+            CodexModelHealthView? targetView = _codexHealthState.TryGetModel(targetModel);
+            CodexCatalogModel? catalogItem = _codexHealthState.TryGetCatalogModel(targetModel);
+            long fallbackWin = targetView?.Passive?.BaselineContextWindow > 0
+                ? targetView.Passive.BaselineContextWindow
+                : (catalogItem?.ContextWindowTokens ?? 0);
+
+            _activeProbeCts?.Dispose();
+            _activeProbeCts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token);
+            CancellationToken probeCt = _activeProbeCts.Token;
+
+            _probingCodexModel = targetModel;
+            _probingCodexEffort = targetEffort;
+            _probingStartedAt = DateTimeOffset.Now;
+            _codexHealthEpoch++;
+            RefreshCodexHealthUiFromMemory();
+
+            CodexProbeResult? result = null;
+            bool userCancelled = false;
+            try
+            {
+                result = await Task.Run(
+                    () => _codexProbeService.RunQuickProbeAsync(targetModel, fallbackWin, targetEffort, probeCt),
+                    probeCt);
+                if (result is null && probeCt.IsCancellationRequested && !_shutdownCts.IsCancellationRequested)
+                {
+                    userCancelled = true;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                userCancelled = !_shutdownCts.IsCancellationRequested;
+            }
+            catch (Exception ex)
+            {
+                if (!_exiting && !probeCt.IsCancellationRequested)
+                {
+                    var errResult = new CodexProbeResult(
+                        ProbedAt: DateTimeOffset.Now,
+                        RequestedModel: targetModel,
+                        ConfiguredEffort: targetEffort,
+                        ServiceTier: cfg.ServiceTier,
+                        ChannelLabel: cfg.ChannelDisplayLabel,
+                        Succeeded: false,
+                        ErrorMessage: ex.Message,
+                        Verdict: CodexHealthLevel.Unknown,
+                        Headline: "验真未完成",
+                        DetailSummary: ex.Message,
+                        ObservedContextWindow: 0,
+                        InputTokens: 0,
+                        CachedInputTokens: 0,
+                        OutputTokens: 0,
+                        ReasoningTokens: 0,
+                        ElapsedMs: 0,
+                        PassedChecks: 0,
+                        TotalChecks: 3,
+                        Cases: Array.Empty<CodexProbeCaseResult>(),
+                        RawReplyPreview: string.Empty,
+                        UsedBaselineComparison: false,
+                        ReasoningRatioVsBaseline: null);
+                    _codexHealthStore.RecordProbeResult(errResult);
+                    result = errResult;
+                }
+            }
+            finally
+            {
+                _probingCodexModel = null;
+                _probingCodexEffort = null;
+                _probingStartedAt = null;
+                _activeProbeCts?.Dispose();
+                _activeProbeCts = null;
+                _codexHealthEpoch++;
+                if (!_exiting)
+                {
+                    RefreshCodexHealthUiFromMemory();
+                }
+            }
+
+            if (_exiting)
+            {
+                return;
+            }
+
+            if (userCancelled)
+            {
+                _dashboard?.ShowModelHealthToast("已取消检测", $"已终止 {targetModel} ({targetEffort}) 探测进程。", ToastSeverity.Info, durationMs: 2200);
+                return;
+            }
+
+            if (result is not null)
+            {
+                ToastSeverity severity = !result.Succeeded
+                    ? ToastSeverity.Warning
+                    : result.Verdict switch
+                    {
+                        CodexHealthLevel.Healthy => ToastSeverity.Success,
+                        CodexHealthLevel.Suspected => ToastSeverity.Warning,
+                        CodexHealthLevel.Degraded => ToastSeverity.Danger,
+                        _ => ToastSeverity.Info
+                    };
+                _dashboard?.ShowModelHealthToast($"{result.RequestedModel} ({result.ConfiguredEffort}) · {result.Headline}", result.DetailSummary, severity, durationMs: 3600);
             }
         }
 
@@ -1492,6 +1919,9 @@ internal static class Program
                 _refreshTimer.Stop();
                 _refreshTimer.Dispose();
                 _usageWatcher.Dispose();
+                _activeProbeCts?.Cancel();
+                _activeProbeCts?.Dispose();
+                _activeProbeCts = null;
                 _shutdownCts.Cancel();
                 _activateEvent?.Dispose();
                 _shutdownCts.Dispose();

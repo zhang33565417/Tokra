@@ -28,11 +28,12 @@ public sealed class DetailDashboardForm : Form
     private readonly AppCanvasPanel _canvasHost;
     private readonly Panel _viewHost;
 
-    // 4 个主导航页签视图
+    // 5 个主导航页签视图
     private readonly OverviewPageView _overviewView;
     private readonly HeatmapPageView _heatmapView;
     private readonly ProjectsPageView _projectsView;
     private readonly ShareCardPageView _shareView;
+    private readonly ModelHealthPageView _modelHealthView;
 
     private TokenSnapshot? _currentSnapshot;
     private TimeRangePreset _selectedRange;
@@ -52,6 +53,12 @@ public sealed class DetailDashboardForm : Form
     public event Action? ToggleCapsuleRequested;
     public event Action? RefreshRequested;
     public event Action? CloseRequested;
+    public event Action<string, string>? CodexProbeRequested;
+    public event Action? CodexProbeCancelRequested;
+    public event Action<string, string>? CodexSetBaselineRequested;
+    public event Action<string, string>? CodexClearBaselineRequested;
+    public event Action? CodexClearProbeHistoryRequested;
+    public event Action? CodexRefreshCatalogRequested;
 
     public TimeRangePreset SelectedRange => _selectedRange;
     public ToolSource? SelectedToolFilter => _selectedToolFilter;
@@ -187,6 +194,7 @@ public sealed class DetailDashboardForm : Form
             Dock = DockStyle.Fill
         };
         _overviewView.BudgetEditRequested += OpenBudgetEditorDialog;
+        _overviewView.CodexModelInspectRequested += NavigateToCodexModelHealth;
 
         // ========== 页签 2：阶段 4 完整 52 周热力图 + 24 小时高峰 + 个人纪录 ==========
         _heatmapView = new HeatmapPageView(_toolTip)
@@ -209,6 +217,20 @@ public sealed class DetailDashboardForm : Form
             Visible = false
         };
 
+        // ========== 页签 5：GPT / Codex 模型降智体检工作台 ==========
+        _modelHealthView = new ModelHealthPageView(_toolTip)
+        {
+            Dock = DockStyle.Fill,
+            Visible = false
+        };
+        _modelHealthView.ProbeRequested += (model, effort) => CodexProbeRequested?.Invoke(model, effort);
+        _modelHealthView.ProbeCancelRequested += () => CodexProbeCancelRequested?.Invoke();
+        _modelHealthView.SetBaselineRequested += (model, effort) => CodexSetBaselineRequested?.Invoke(model, effort);
+        _modelHealthView.ClearBaselineRequested += (model, effort) => CodexClearBaselineRequested?.Invoke(model, effort);
+        _modelHealthView.ClearProbeHistoryRequested += () => CodexClearProbeHistoryRequested?.Invoke();
+        _modelHealthView.RefreshCatalogRequested += () => CodexRefreshCatalogRequested?.Invoke();
+
+        _viewHost.Controls.Add(_modelHealthView);
         _viewHost.Controls.Add(_shareView);
         _viewHost.Controls.Add(_projectsView);
         _viewHost.Controls.Add(_heatmapView);
@@ -219,7 +241,7 @@ public sealed class DetailDashboardForm : Form
         Controls.Add(_canvasHost);
         Controls.Add(_headerBar);
 
-        _wheelFilter = new WheelScrollFilter(this, _overviewView, _heatmapView, _projectsView);
+        _wheelFilter = new WheelScrollFilter(this, _overviewView, _heatmapView, _projectsView, _modelHealthView);
         Application.AddMessageFilter(_wheelFilter);
 
         ApplyDpiMetrics();
@@ -303,6 +325,20 @@ public sealed class DetailDashboardForm : Form
         _headerBar.SetMiniHudActive(visible);
     }
 
+    public void NavigateToCodexModelHealth(string modelName)
+    {
+        SelectTab(DashboardTab.ModelHealth);
+        _modelHealthView.SelectModelAndFocus(modelName);
+    }
+
+    public void ShowModelHealthToast(string title, string detail, ToastSeverity severity = ToastSeverity.Info, int durationMs = 3400)
+    {
+        if (_activeTab == DashboardTab.ModelHealth && Visible && WindowState != FormWindowState.Minimized)
+        {
+            _modelHealthView.ShowInlineToast(title, detail, severity, durationMs);
+        }
+    }
+
     public void SelectTab(DashboardTab tab)
     {
         _activeTab = tab;
@@ -311,12 +347,14 @@ public sealed class DetailDashboardForm : Form
         _toolTip.Hide();
         _projectsView.HideToast();
         _shareView.HideToast();
+        _modelHealthView.HideToast();
 
         Control target = tab switch
         {
             DashboardTab.Heatmap => _heatmapView,
             DashboardTab.Projects => _projectsView,
             DashboardTab.Share => _shareView,
+            DashboardTab.ModelHealth => _modelHealthView,
             _ => _overviewView
         };
 
@@ -346,6 +384,9 @@ public sealed class DetailDashboardForm : Form
             case DashboardTab.Share:
                 _shareView.PrepareForReveal();
                 break;
+            case DashboardTab.ModelHealth:
+                _modelHealthView.LayoutSections();
+                break;
         }
 
         // 2. 先将已预热好的目标页无重绘置顶并显示、单帧覆盖绘制到位，再隐藏被完全遮盖的其余旧页
@@ -368,6 +409,7 @@ public sealed class DetailDashboardForm : Form
             if (_heatmapView != target && _heatmapView.Visible) _heatmapView.Visible = false;
             if (_projectsView != target && _projectsView.Visible) _projectsView.Visible = false;
             if (_shareView != target && _shareView.Visible) _shareView.Visible = false;
+            if (_modelHealthView != target && _modelHealthView.Visible) _modelHealthView.Visible = false;
         }
         finally
         {
@@ -416,6 +458,7 @@ public sealed class DetailDashboardForm : Form
         _heatmapView.ApplyTheme();
         _projectsView.ApplyTheme();
         _shareView.ApplyTheme();
+        _modelHealthView.ApplyTheme();
 
         if (IsHandleCreated)
         {
@@ -443,6 +486,7 @@ public sealed class DetailDashboardForm : Form
         _toolTip.Hide();
         _projectsView.HideToast();
         _shareView.HideToast();
+        _modelHealthView.HideToast();
     }
 
     protected override void OnDeactivate(EventArgs e)
@@ -451,6 +495,7 @@ public sealed class DetailDashboardForm : Form
         _toolTip.Hide();
         _projectsView.HideToast();
         _shareView.HideToast();
+        _modelHealthView.HideToast();
     }
 
     protected override void OnVisibleChanged(EventArgs e)
@@ -460,6 +505,7 @@ public sealed class DetailDashboardForm : Form
         {
             _toolTip.Hide();
             _shareView.HideToast();
+            _modelHealthView.HideToast();
         }
         else if (WindowState != FormWindowState.Minimized)
         {
@@ -472,6 +518,24 @@ public sealed class DetailDashboardForm : Form
     {
         _isRefreshing = isRefreshing;
         _headerBar.SetRefreshing(isRefreshing);
+    }
+
+    public void UpdateCodexHealth(CodexHealthStateSnapshot healthState)
+    {
+        _overviewView.UpdateCodexHealth(healthState);
+        _modelHealthView.UpdateCodexHealth(healthState);
+
+        int count = healthState.Catalog.Count;
+        string banner = count > 0
+            ? $"{healthState.EffectiveConfig.ChannelDisplayLabel} · {count} 模型"
+            : healthState.EffectiveConfig.ChannelDisplayLabel;
+        Color? alertCol = healthState.HudIndicator.Level switch
+        {
+            CodexHealthLevel.Degraded => DarkPalette.DangerRed,
+            CodexHealthLevel.Suspected => DarkPalette.WarningAmber,
+            _ => null
+        };
+        _headerBar.SetCodexHealthBanner(banner, alertCol);
     }
 
     public void UpdateSnapshot(TokenSnapshot snapshot)
@@ -511,6 +575,15 @@ public sealed class DetailDashboardForm : Form
         _heatmapView.LayoutSections();
         _projectsView.LayoutSections();
         _shareView.LayoutSections();
+        _modelHealthView.LayoutSections();
+        Invalidate(true);
+        Update();
+    }
+
+    public void ScrollModelHealthForCapture(bool toBottom)
+    {
+        if (toBottom) _modelHealthView.ScrollToBottom();
+        else _modelHealthView.ScrollToTop();
         Invalidate(true);
         Update();
     }
@@ -698,6 +771,7 @@ public sealed class DetailDashboardForm : Form
         _overviewView.LayoutSections();
         _heatmapView.LayoutSections();
         _projectsView.LayoutSections();
+        _modelHealthView.LayoutSections();
         UpdateMaximizedBounds();
         Invalidate(true);
     }
@@ -719,6 +793,7 @@ public sealed class DetailDashboardForm : Form
                 case Keys.D2: SelectTab(DashboardTab.Heatmap); e.Handled = true; return;
                 case Keys.D3: SelectTab(DashboardTab.Projects); e.Handled = true; return;
                 case Keys.D4: SelectTab(DashboardTab.Share); e.Handled = true; return;
+                case Keys.D5: SelectTab(DashboardTab.ModelHealth); e.Handled = true; return;
             }
         }
 
@@ -863,7 +938,8 @@ public sealed class DetailDashboardForm : Form
         DetailDashboardForm owner,
         OverviewPageView overview,
         HeatmapPageView heatmap,
-        ProjectsPageView projects) : IMessageFilter
+        ProjectsPageView projects,
+        ModelHealthPageView modelHealth) : IMessageFilter
     {
         private const int WM_MOUSEWHEEL = 0x020A;
 
@@ -904,6 +980,16 @@ public sealed class DetailDashboardForm : Form
                 if (screen.Contains(cursor))
                 {
                     projects.HandleMouseWheelDelta(delta);
+                    return true;
+                }
+            }
+
+            if (modelHealth.Visible && modelHealth.IsHandleCreated)
+            {
+                Rectangle screen = modelHealth.RectangleToScreen(modelHealth.ClientRectangle);
+                if (screen.Contains(cursor))
+                {
+                    modelHealth.HandleMouseWheelDelta(delta);
                     return true;
                 }
             }
