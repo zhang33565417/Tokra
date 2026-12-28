@@ -19,7 +19,8 @@ public enum TimeRangePreset
     Today,
     Last7Days,
     Last30Days,
-    AllTime
+    AllTime,
+    Custom
 }
 
 public enum TokenUnitMode
@@ -110,7 +111,8 @@ public sealed record ModelUsageRow(
     long ReasoningTokens,
     double EstimatedCostUsd = 0.0,
     double CacheSavedUsd = 0.0,
-    bool IsFreeModel = false)
+    bool IsFreeModel = false,
+    Services.PriceSource PriceSource = Services.PriceSource.Family)
 {
     public long TotalInputTokens => UncachedInputTokens + CacheReadTokens + CacheWriteTokens;
     public long TotalTokens => TotalInputTokens + OutputTokens;
@@ -193,7 +195,8 @@ public sealed record SessionSummary(
     long LastContextTokens,
     long ContextWindowTokens,
     DateTimeOffset LastActivityAt,
-    bool IsActiveNow = false)
+    bool IsActiveNow = false,
+    bool ContextWindowObserved = false)
 {
     public long TotalInputTokens => UncachedInputTokens + CacheReadTokens + CacheWriteTokens;
     public long TotalTokens => TotalInputTokens + OutputTokens;
@@ -309,8 +312,20 @@ public sealed record TokenSnapshot(
     IReadOnlyList<SourceDiagnostic> Diagnostics,
     IReadOnlyList<string> Warnings,
     AnalyticsSummary? Analytics = null,
-    ToolSource? ToolFilter = null)
+    ToolSource? ToolFilter = null,
+    DateOnly? From = null,
+    DateOnly? To = null,
+    int CacheTtlSeconds = 300)
 {
+    public int BudgetDays => From is { } start && To is { } end
+        ? Math.Max(1, end.DayNumber - start.DayNumber + 1)
+        : Range switch { TimeRangePreset.Last7Days => 7, TimeRangePreset.Last30Days => 30, _ => 1 };
+
+    public string CacheReuseText => CacheReadTokens == 0 ? "未触发复用"
+        : UncachedInputTokens == 0 ? (CacheWriteTokens == 0 ? "全部命中" : "已复用")
+        : (double)CacheReadTokens / UncachedInputTokens < 0.1 ? "缓存复用 <0.1x"
+        : $"缓存复用 {(double)CacheReadTokens / UncachedInputTokens:0.0}x";
+
     public long TotalInputTokens => UncachedInputTokens + CacheReadTokens + CacheWriteTokens;
     public long TotalTokens => TotalInputTokens + OutputTokens;
     public double CacheHitRate => TotalInputTokens > 0 ? (double)CacheReadTokens / TotalInputTokens : 0.0;
@@ -333,9 +348,18 @@ public sealed class DataSourcePaths
     public string ClaudeHistoryPath { get; set; } = string.Empty;
     public string ClaudeStatsCachePath { get; set; } = string.Empty;
 
+    public static string ResolveCodexHome()
+    {
+        string? home = Environment.GetEnvironmentVariable("CODEX_HOME")?.Trim().Trim('"');
+        return string.IsNullOrWhiteSpace(home)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex")
+            : home;
+    }
+
     public static DataSourcePaths CreateDefault()
     {
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var codexRoot = ResolveCodexHome();
         var claudeConfigDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
         var claudeRoot = string.IsNullOrWhiteSpace(claudeConfigDir)
             ? Path.Combine(userProfile, ".claude")
@@ -345,9 +369,9 @@ public sealed class DataSourcePaths
         {
             AntigravityConversationsDir = Path.Combine(userProfile, ".gemini", "antigravity", "conversations"),
             AntigravitySummariesDbPath = Path.Combine(userProfile, ".gemini", "antigravity", "conversation_summaries.db"),
-            CodexSessionsDir = Path.Combine(userProfile, ".codex", "sessions"),
-            CodexArchivedSessionsDir = Path.Combine(userProfile, ".codex", "archived_sessions"),
-            CodexSessionIndexPath = Path.Combine(userProfile, ".codex", "session_index.jsonl"),
+            CodexSessionsDir = Path.Combine(codexRoot, "sessions"),
+            CodexArchivedSessionsDir = Path.Combine(codexRoot, "archived_sessions"),
+            CodexSessionIndexPath = Path.Combine(codexRoot, "session_index.jsonl"),
             DshLedgerPath = Path.Combine(userProfile, ".dsh", "storages", "cost-meter", "ledger.json"),
             MagpieUsagePath = Path.Combine(userProfile, ".config", "magpie", "usage.jsonl"),
             ClaudeProjectsDir = Path.Combine(claudeRoot, "projects"),

@@ -1158,8 +1158,8 @@ public sealed class ShareCardPageView : Panel
         double fullUsd = savedUsd + estUsd;
         string savedStr = _snapshot is not null ? ModelPricingService.FormatUsd(savedUsd) : "$0.00";
         string costSub = _snapshot is not null
-            ? $"等效实际支出仅 {ModelPricingService.FormatUsd(estUsd)}"
-            : "等效实际支出 $0.00";
+            ? $"预估 API 费用  {ModelPricingService.FormatUsd(estUsd)}"
+            : "预估 API 费用 $0.00";
         string? saveRatioPill = fullUsd > 0.001 && savedUsd > 0.001
             ? $"已省 {savedUsd * 100.0 / fullUsd:0.0}%"
             : null;

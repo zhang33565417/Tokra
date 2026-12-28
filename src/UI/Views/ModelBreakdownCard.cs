@@ -280,6 +280,11 @@ public sealed class ModelBreakdownCard : Control
                 if (!string.Equals(tipKey, _lastToolTipKey, StringComparison.Ordinal))
                 {
                     _lastToolTipKey = tipKey;
+                    string rate = r.PriceSource switch
+                    {
+                        PriceSource.Custom => "自定义", PriceSource.Free => "免费", PriceSource.Fallback => "默认估价",
+                        PriceSource.Mixed => "混合费率", _ => "模型系列估价"
+                    };
                     string provider = string.IsNullOrWhiteSpace(r.ProviderHint) ? r.ToolDisplayName : r.ProviderHint;
                     string costStr = r.IsFreeModel ? "Free" : ModelPricingService.FormatUsd(r.EstimatedCostUsd);
                     string healthLine = string.Empty;
@@ -296,7 +301,7 @@ public sealed class ModelBreakdownCard : Control
                         + $"总消耗：{r.TotalTokens:N0} tokens（{r.Calls:N0} 次调用）\n"
                         + $"缓存读取：{r.CacheReadTokens:N0}（命中率 {TokenAggregatorService.FormatPercent(r.CacheHitRate)}）\n"
                         + $"新输入：{r.UncachedInputTokens:N0} · 输出：{r.OutputTokens:N0}（思考 {r.ReasoningTokens:N0}）\n"
-                        + $"等效费用：{costStr} · 缓存已省 {ModelPricingService.FormatUsd(r.CacheSavedUsd)}"
+                        + $"等效费用：{costStr}（{rate}） · 缓存已省 {ModelPricingService.FormatUsd(r.CacheSavedUsd)}"
                         + healthLine + "\n"
                         + "点击行可展开或收起 4 段 Token 构成解剖";
                     _toolTip.SetToolTip(this, tip);
@@ -843,7 +848,7 @@ public sealed class ModelBreakdownCard : Control
         [
             ("调用: ", $"{row.Calls:N0}", DarkPalette.TextPrimary),
             ("单次均值: ", FormatDisplayTokens(avgPerCall, _unitMode), DarkPalette.TextPrimary),
-            ("缓存复用: ", reuse >= 0.1 ? $"{reuse:0.0}x" : "--", DarkPalette.PillActiveText),
+            ("缓存复用: ", row.CacheReadTokens == 0 ? "--" : row.UncachedInputTokens == 0 ? (row.CacheWriteTokens == 0 ? "全部命中" : "已复用") : reuse >= 0.1 ? $"{reuse:0.0}x" : "<0.1x", DarkPalette.PillActiveText),
             ("缓存已省: ", ModelPricingService.FormatUsd(row.CacheSavedUsd), DarkPalette.CacheHigh),
             ("产出性价比: ", valuePerDollar, DarkPalette.TextPrimary)
         ];

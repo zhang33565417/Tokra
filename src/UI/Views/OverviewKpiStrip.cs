@@ -547,8 +547,7 @@ public sealed class OverviewKpiStrip : Panel
             _rate = Math.Clamp(snap.CacheHitRate, 0.0, 1.0);
             _rateText = TokenAggregatorService.FormatPercent(_rate);
             _subText = $"缓存 {FormatDisplayTokens(snap.CacheReadTokens, unitMode)} · 新输入 {FormatDisplayTokens(snap.UncachedInputTokens, unitMode)}";
-            double reuse = snap.UncachedInputTokens > 0 ? (double)snap.CacheReadTokens / snap.UncachedInputTokens : 0.0;
-            _reuseBadge = reuse >= 0.1 ? $"缓存复用 {reuse:0.0}x" : "未触发复用";
+            _reuseBadge = snap.CacheReuseText;
 
             SharedToolTip.SetToolTip(
                 this,
@@ -733,6 +732,7 @@ public sealed class OverviewKpiStrip : Panel
         private string _costText = "$0.00";
         private string _savedPillText = "缓存已省 $0.00 (0.0%)";
         private bool _hasSavings;
+        private string _rateHint = "本地估价";
 
         public EstCostKpiCard(ThemedToolTip tip) : base(tip) { }
 
@@ -752,14 +752,17 @@ public sealed class OverviewKpiStrip : Panel
             double raw = est + saved;
             double savePct = raw > 0.0001 ? saved / raw * 100.0 : 0.0;
 
+            _rateHint = snap.ByModel.Any(m => m.PriceSource is PriceSource.Fallback or PriceSource.Mixed)
+                ? "含默认或混合费率" : snap.ByModel.Any(m => m.PriceSource == PriceSource.Custom)
+                    ? "含自定义费率" : "本地估价";
             _costText = ModelPricingService.FormatUsd(est);
             _savedPillText = $"缓存已省 {ModelPricingService.FormatUsd(saved)} ({savePct:0.0}%)";
             _hasSavings = saved > 0.004;
 
             SharedToolTip.SetToolTip(
                 this,
-                $"基于主流公开 API 单价估算（零网络请求）\n" +
-                $"等效实际支出：{_costText}\n" +
+                $"{_rateHint}，费率来源见各模型详情\n" +
+                $"预估等效费用：{_costText}\n" +
                 $"若无 Prompt Cache 预估原价：{ModelPricingService.FormatUsd(raw)}\n" +
                 $"缓存累计已省：{ModelPricingService.FormatUsd(saved)}（节省 {savePct:0.0}%）");
             Invalidate();
@@ -770,7 +773,7 @@ public sealed class OverviewKpiStrip : Panel
             var g = e.Graphics;
             int dpi = DeviceDpi;
             RectangleF card = PaintCardShell(g, dpi);
-            PaintHeaderRow(g, card, dpi, DarkPalette.ToolDsh, "等效 API 账单", "基于公开定价估算", plainRightHint: true);
+            PaintHeaderRow(g, card, dpi, DarkPalette.ToolDsh, "等效 API 账单", _rateHint, plainRightHint: true);
 
             float padX = DarkPalette.Sf(16f, dpi);
             float contentW = Math.Max(20f, card.Width - padX * 2f);

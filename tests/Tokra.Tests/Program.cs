@@ -13,7 +13,7 @@ using Tokra.UI.Win32;
 
 namespace Tokra.Tests;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _passed;
     private static int _failed;
@@ -52,13 +52,25 @@ internal static class Program
             ("23. CodexHealth_CollectorSkipEmptyImportAndFirstTurnLastUsage", TestCodexCollectorTailSamplesAndFirstTurnAsync),
             ("24. CodexHealth_BaselineLockGuardEffectiveExpiryAndHudPriority", TestCodexBaselineLockExpiryAndUiWidthAsync),
             ("25. CodexHealth_ModelCatalogEffortOverrideStoreCleanupAndPageLayout", TestCodexModelCatalogAndHealthPageAsync),
+            ("26. BugFix_DashboardReopenAndThemeSwitchPreservesDefaultFont", TestDashboardReopenPreservesDefaultFontAsync),
+            ("27. Codex_CopiesForkAndPartialAppend", TestCopiesAsync),
+            ("28. Magpie_OverwriteRotationAndRestart", TestRotationAsync),
+            ("29. Health_MissingReasoningAndEstimatedWindow", TestMissingMetricsAsync),
+            ("30. Reports_MidnightBudgetComparisonAndSelection", TestPeriodsAsync),
+            ("31. Settings_CustomPathsPricesHudAndWarnings", TestOptionsAsync),
+            ("32. Reports_CsvAndWorkbook", TestExportAsync),
+            ("33. BudgetThresholdsAndProbeHistory", TestAlertsAsync),
+            ("34. Header_MinimumWidthAndAllRanges", TestNarrowHeaderAsync),
+            ("35. Codex_LargeAppendAndBoundaryRewrite", TestLargeAppendAsync),
         };
 
         foreach (var (name, action) in tests)
         {
             try
             {
-                await action();
+                // WinForms can install its own SynchronizationContext on a pool thread.
+                // Keep subsequent async tests outside that context (no UI message pump here).
+                await Task.Run(action).WaitAsync(TimeSpan.FromSeconds(60)).ConfigureAwait(false);
                 _passed++;
                 Console.WriteLine($"[PASS] {name}");
             }
@@ -2785,6 +2797,94 @@ internal static class Program
         AssertEqual(0, store.GetRecentProbes().Count, "Probe history empty after clear");
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 回归验证：
+    /// 1) 多次创建、切换全部主题并销毁 DetailDashboardForm（含 ModelHealthPageView 内嵌 TextBox）绝不销毁全局 Control.DefaultFont；
+    /// 2) 销毁主窗体后再新建 TextBox 与再次创建 DetailDashboardForm（模拟点击悬浮窗二次打开主面板）不抛出 ArgumentException；
+    /// 3) ModelHealthPageView 多次调用 ApplyTheme 后内部控件字体句柄仍有效。
+    /// </summary>
+    private static Task TestDashboardReopenPreservesDefaultFontAsync()
+    {
+        Exception? staError = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                AppThemeSkin[] skins =
+                [
+                    AppThemeSkin.Obsidian,
+                    AppThemeSkin.Terminal,
+                    AppThemeSkin.Paper,
+                    AppThemeSkin.SlateMist,
+                    AppThemeSkin.WarmSand
+                ];
+
+                // 模拟：首次点击悬浮窗打开主面板 -> 切主题 -> 关闭释放内存 -> 再次点击悬浮窗重建主面板（循环 3 轮）
+                for (int round = 0; round < 3; round++)
+                {
+                    using (var dashboard = new Tokra.UI.DetailDashboardForm(TimeRangePreset.Today, TokenUnitMode.Chinese))
+                    {
+                        foreach (AppThemeSkin skin in skins)
+                        {
+                            DarkPalette.ApplySkin(skin);
+                            dashboard.ApplyTheme();
+                        }
+
+                        dashboard.SelectTab(DashboardTab.ModelHealth);
+                        dashboard.ApplyTheme();
+                        AssertTrue(System.Windows.Forms.Control.DefaultFont.Height > 0, $"DefaultFont valid inside round {round}");
+
+                        // 校验 ModelHealthPageView 及所有子 TextBox 的 Font 均未失效
+                        foreach (System.Windows.Forms.Control c in EnumerateDescendants(dashboard))
+                        {
+                            if (c is System.Windows.Forms.TextBox tb)
+                            {
+                                AssertTrue(tb.Font.Height > 0, $"TextBox font valid in round {round}");
+                                AssertTrue(tb.PreferredHeight > 0, $"TextBox PreferredHeight valid in round {round}");
+                            }
+                        }
+
+                        dashboard.AllowCloseForShutdown();
+                    }
+
+                    // 关闭主面板后，全局 DefaultFont 与全新 TextBox（及 WinForms ThreadExceptionDialog 依赖路径）必须仍完好
+                    AssertTrue(System.Windows.Forms.Control.DefaultFont.Height > 0, $"DefaultFont valid after dispose round {round}");
+                    using var probeTb = new System.Windows.Forms.TextBox();
+                    AssertTrue(probeTb.PreferredHeight > 0, $"Fresh TextBox PreferredHeight valid after round {round}");
+                }
+
+                DarkPalette.ApplySkin(AppThemeSkin.Obsidian);
+            }
+            catch (Exception ex)
+            {
+                staError = ex;
+            }
+        });
+
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (staError is not null)
+        {
+            throw new InvalidOperationException($"STA UI regression failed: {staError.GetType().Name}: {staError.Message}", staError);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static IEnumerable<System.Windows.Forms.Control> EnumerateDescendants(System.Windows.Forms.Control root)
+    {
+        foreach (System.Windows.Forms.Control child in root.Controls)
+        {
+            yield return child;
+            foreach (System.Windows.Forms.Control grand in EnumerateDescendants(child))
+            {
+                yield return grand;
+            }
+        }
     }
 
     private static DateTimeOffset GetLocalNoon(DateTime localDate)

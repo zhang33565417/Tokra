@@ -29,6 +29,8 @@ internal sealed class LocalUsageWatcher : IDisposable
 
         TryWatchDirectory(paths.AntigravityConversationsDir, "*.*", includeSubdirectories: false);
         TryWatchDirectory(paths.CodexSessionsDir, "*.jsonl", includeSubdirectories: true);
+        TryWatchDirectory(paths.CodexArchivedSessionsDir, "*.jsonl", includeSubdirectories: true);
+        TryWatchSingleFile(paths.CodexSessionIndexPath);
         TryWatchDirectory(paths.ClaudeProjectsDir, "*.jsonl", includeSubdirectories: true);
         TryWatchSingleFile(paths.ClaudeStatsCachePath);
         TryWatchSingleFile(paths.DshLedgerPath);
@@ -52,6 +54,7 @@ internal sealed class LocalUsageWatcher : IDisposable
             };
             watcher.Changed += OnFileEvent;
             watcher.Created += OnFileEvent;
+            watcher.Deleted += OnFileEvent;
             watcher.Renamed += OnFileEvent;
             watcher.Error += (_, _) => ScheduleNotify();
             watcher.EnableRaisingEvents = true;

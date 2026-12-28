@@ -33,6 +33,7 @@ public sealed class DshMagpieCollector
 
     // Incremental state for Magpie usage.jsonl
     private long _magpieOffset;
+    private string? _magpieBoundary;
     private long _magpieLastWriteTicksUtc;
     private long _magpieTotalCalls;
     private readonly Dictionary<MagpieBucketKey, MagpieBucketAcc> _magpieBuckets = new();
@@ -59,6 +60,7 @@ public sealed class DshMagpieCollector
                 string.Equals(cached.FilePath, _magpieUsagePath, StringComparison.OrdinalIgnoreCase) &&
                 cached.Offset >= 0)
             {
+                _magpieBoundary = cached.Boundary;
                 _magpieOffset = cached.Offset;
                 _magpieLastWriteTicksUtc = cached.LastWriteTicksUtc;
                 _magpieTotalCalls = Math.Max(0, cached.TotalCalls);
@@ -182,7 +184,7 @@ public sealed class DshMagpieCollector
                             _magpieLastWriteTicksUtc,
                             _magpieTotalCalls,
                             persistBuckets,
-                            datesArr),
+                            datesArr, _magpieBoundary),
                         deferPersist: true);
                 }
                 else
@@ -285,6 +287,7 @@ public sealed class DshMagpieCollector
     private void ResetMagpieCache()
     {
         _magpieOffset = 0;
+        _magpieBoundary = null;
         _magpieLastWriteTicksUtc = 0;
         _magpieTotalCalls = 0;
         _magpieBuckets.Clear();
@@ -312,24 +315,6 @@ public sealed class DshMagpieCollector
             long currentLength = info.Length;
             long currentTicks = info.LastWriteTimeUtc.Ticks;
 
-            if (currentLength == _magpieOffset && currentTicks == _magpieLastWriteTicksUtc)
-            {
-                return false;
-            }
-
-            if (currentLength < _magpieOffset)
-            {
-                ResetMagpieCache();
-            }
-
-            if (currentLength == _magpieOffset)
-            {
-                _magpieLastWriteTicksUtc = currentTicks;
-                return false;
-            }
-
-            bool readSubstantial = (currentLength - _magpieOffset) >= 2L * 1024 * 1024;
-
             using var stream = new FileStream(
                 _magpieUsagePath,
                 FileMode.Open,
@@ -337,6 +322,18 @@ public sealed class DshMagpieCollector
                 FileShare.ReadWrite | FileShare.Delete,
                 bufferSize: ReadBufferSize);
 
+            if (currentLength == _magpieOffset && currentTicks == _magpieLastWriteTicksUtc &&
+                (currentLength == 0 || _magpieBoundary == LogBoundary.Capture(stream, currentLength)))
+                return false;
+
+            // A changed stamp at the same size is a rewrite, not an append.
+            if (_magpieOffset > 0 && (currentLength <= _magpieOffset ||
+                _magpieBoundary != LogBoundary.Capture(stream, _magpieOffset)))
+            {
+                ResetMagpieCache();
+                _magpieStateDirty = true;
+            }
+            bool readSubstantial = (currentLength - _magpieOffset) >= 2L * 1024 * 1024;
             stream.Seek(_magpieOffset, SeekOrigin.Begin);
 
             var readBuffer = new byte[ReadBufferSize];
@@ -411,6 +408,7 @@ public sealed class DshMagpieCollector
 
             if (consumedOffset != _magpieOffset || currentTicks != _magpieLastWriteTicksUtc)
             {
+                _magpieBoundary = LogBoundary.Capture(stream, consumedOffset);
                 _magpieOffset = consumedOffset;
                 _magpieLastWriteTicksUtc = currentTicks;
                 _magpieStateDirty = true;
@@ -419,10 +417,14 @@ public sealed class DshMagpieCollector
         }
         catch (OperationCanceledException)
         {
+            ResetMagpieCache();
+            _magpieStateDirty = true;
             throw;
         }
         catch (Exception ex)
         {
+            ResetMagpieCache();
+            _magpieStateDirty = true;
             warnings.Add($"读取 Magpie usage.jsonl 失败: {ex.Message}");
             return false;
         }

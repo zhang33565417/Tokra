@@ -34,6 +34,12 @@ internal static class Program
     private static int Main(string[] args)
     {
         // CLI 模式在单实例 Mutex 之前优先处理，确保应用驻留期间也可执行验证/导出/截图
+        if (HasFlag(args, "--report-json") || HasFlag(args, "--sources") || HasFlag(args, "--export"))
+        {
+            EnsureConsoleAttached();
+            return ReportCommand.Run(args, JsonOptions);
+        }
+
         if (HasFlag(args, "--smoke-test"))
         {
             return RunSmokeTest();
@@ -86,12 +92,17 @@ internal static class Program
         }
     }
 
+    internal static TokenSnapshot SelectSnapshot(TokenSnapshot completed, TimeRangePreset selected,
+        ToolSource? filter, TokenAggregatorService service) =>
+        selected == completed.Range && filter == completed.ToolFilter ? completed : service.QueryCached(selected, filter);
+
     private static int RunSmokeTest()
     {
         EnsureConsoleAttached();
         try
         {
-            var service = new TokenAggregatorService();
+            var options = AnalysisOptions.Load();
+            var service = new TokenAggregatorService(options.ResolvePaths(), null, options);
             TokenSnapshot today = service.RefreshAsync(TimeRangePreset.Today).GetAwaiter().GetResult();
             TokenSnapshot allTime = service.QueryCached(TimeRangePreset.AllTime);
 
@@ -371,7 +382,7 @@ internal static class Program
                 CaptureFormToPng(dashboard, Path.Combine(outputDir, "stage5-projects-narrow-sessions.png"));
 
                 // 阶段 6：模型体检页签（曜石 / 极客终端 / 晨纸 / 840x540 窄屏）
-                var capInspector = new CodexConfigInspector();
+                var capInspector = new CodexConfigInspector(AnalysisOptions.Load().CodexHome);
                 var capStore = new CodexHealthStore();
                 CodexEffectiveConfig capCfg = capInspector.Inspect();
                 var capSamples = service.GetCodexRecentTurnSamples();
@@ -685,6 +696,11 @@ internal static class Program
                 errors.Add($"{label}: ByHour 应为 24 项，实际 {analytics.ByHour.Count}");
             }
 
+            if (analytics.Rolling5HourTotalTokens > snap.TotalTokens ||
+                analytics.RangeDailySeries.Sum(d => d.TotalTokens) != snap.TotalTokens ||
+                snap.ByModel.Sum(m => m.TotalTokens) != snap.TotalTokens || snap.ByTool.Sum(t => t.TotalTokens) != snap.TotalTokens)
+                errors.Add($"{label}: 范围内窗口、日期、模型或来源统计不一致");
+
             long hourSum = analytics.ByHour.Sum(h => h.TotalTokens) + analytics.UnknownHourTokens;
             if (hourSum != snap.TotalTokens)
             {
@@ -879,7 +895,12 @@ internal static class Program
         private DateTimeOffset? _probingStartedAt;
         private int _codexHealthEpoch;
         private bool _isRefreshing;
+        private bool _refreshPending;
+        private readonly BudgetMonitor _budget = new();
+        private readonly AnalysisOptions _analysis = AnalysisOptions.Load();
+        private string? _refreshIssue;
         private bool _exiting;
+        private bool _disposed;
         private bool _initialTrimDone;
 
         public TokraAppContext()
@@ -893,16 +914,16 @@ internal static class Program
             _settings.StartWithWindows = realAutoStart;
             DarkPalette.ApplySkin(_settings.ThemeSkin);
 
-            var dataPaths = DataSourcePaths.CreateDefault();
+            var dataPaths = _analysis.ResolvePaths();
             _indexCache = new CollectorIndexCache(persistDebounceMs: 30_000);
-            _aggregator = new TokenAggregatorService(dataPaths, _indexCache);
+            _aggregator = new TokenAggregatorService(dataPaths, _indexCache, _analysis);
             _usageWatcher = new LocalUsageWatcher(dataPaths);
-            _codexConfigInspector = new CodexConfigInspector();
+            _codexConfigInspector = new CodexConfigInspector(_analysis.CodexHome);
             _codexHealthStore = new CodexHealthStore();
             _codexProbeService = new CodexRouteProbeService(_codexConfigInspector, _codexHealthStore);
 
             _tray = new TrayController(BuildTrayMenuState());
-            _capsule = new FloatingCapsuleForm(_tray.ContextMenu);
+            _capsule = new FloatingCapsuleForm(_tray.ContextMenu) { Metric = _analysis.HudMetric };
             _capsule.SetUnitMode(_settings.UnitMode);
             _capsule.ApplySavedPositionOrDefault(_settings.CapsuleX, _settings.CapsuleY, _settings.HudDockEdge);
             _capsule.ApplyPreferences(
@@ -1358,8 +1379,10 @@ internal static class Program
 
         private async Task RefreshDataAsync()
         {
-            if (_isRefreshing || _exiting)
+            if (_exiting) return;
+            if (_isRefreshing)
             {
+                _refreshPending = true;
                 return;
             }
 
@@ -1436,14 +1459,19 @@ internal static class Program
 
                 if (_dashboard is { IsDisposed: false } d2)
                 {
-                    d2.UpdateSnapshot(dashboardSnap);
+                    // Read the current selection before UpdateSnapshot mutates the form.
+                    d2.UpdateSnapshot(SelectSnapshot(dashboardSnap, d2.SelectedRange, d2.SelectedToolFilter, _aggregator));
                     d2.UpdateCodexHealth(healthState);
+                }
 
-                    if (d2.SelectedRange != activeRange || d2.SelectedToolFilter != activeFilter)
-                    {
-                        TokenSnapshot switched = _aggregator.QueryCached(d2.SelectedRange, d2.SelectedToolFilter);
-                        d2.UpdateSnapshot(switched);
-                    }
+                ReportRefreshIssue(todaySnap.Warnings.FirstOrDefault());
+                if (_analysis.BudgetAlerts && todaySnap.Warnings.Count == 0)
+                {
+                    int crossed = _budget.Check(todaySnap.To ?? DateOnly.FromDateTime(DateTime.Today),
+                        todaySnap.EstimatedCostUsd, _settings.DailyBudgetUsd);
+                    if (crossed > 0)
+                        _tray.Notify($"今日预估用量达到预算的 {crossed}%",
+                            $"预估 {ModelPricingService.FormatUsd(todaySnap.EstimatedCostUsd)} / 日预算 {ModelPricingService.FormatUsd(_settings.DailyBudgetUsd)}");
                 }
 
                 if (!_initialTrimDone)
@@ -1464,9 +1492,9 @@ internal static class Program
             {
                 // 退出时取消任务属正常流程
             }
-            catch
+            catch (Exception ex)
             {
-                // 静默容错，等待下一周期重试
+                if (!_exiting) ReportRefreshIssue("刷新失败，当前数据可能过期。" + ex.Message);
             }
             finally
             {
@@ -1475,7 +1503,21 @@ internal static class Program
                 {
                     d3.SetRefreshing(false);
                 }
+                if (_refreshPending && !_exiting)
+                {
+                    _refreshPending = false;
+                    _ = RefreshDataAsync();
+                }
             }
+        }
+
+        private void ReportRefreshIssue(string? issue)
+        {
+            if (_refreshIssue == issue) return;
+            bool hadIssue = _refreshIssue != null;
+            _refreshIssue = issue;
+            if (issue != null) _tray.Notify("Tokra · 数据可能不完整", issue, warning: true);
+            else if (hadIssue) _tray.Notify("Tokra", "数据刷新已恢复");
         }
 
         private (CodexEffectiveConfig Config, IReadOnlyList<CodexCatalogModel> Catalog, IReadOnlyList<CodexPassiveTurnSample> Samples, CodexHealthStateSnapshot Snapshot)
@@ -1699,6 +1741,12 @@ internal static class Program
                 return;
             }
 
+            if (string.IsNullOrWhiteSpace(cfg.CodexExePath) || !File.Exists(cfg.CodexExePath))
+            {
+                _dashboard?.ShowModelHealthToast("无法体检", "请先安装 Codex CLI 并刷新。", ToastSeverity.Warning);
+                return;
+            }
+            if (!string.IsNullOrWhiteSpace(_probingCodexModel)) return;
             _cachedCodexConfig = cfg;
 
             string targetModel = modelSlug.Trim();
@@ -1874,7 +1922,7 @@ internal static class Program
 
         private void ExitApplication()
         {
-            if (_exiting)
+            if (_exiting || _disposed)
             {
                 return;
             }
@@ -1882,7 +1930,8 @@ internal static class Program
             _exiting = true;
             _refreshTimer.Stop();
             _usageWatcher.Dispose();
-            _shutdownCts.Cancel();
+            SafeCancel(_activeProbeCts);
+            SafeCancel(_shutdownCts);
             _aggregator.FlushIndexCache();
 
             if (!_capsule.IsDisposed)
@@ -1911,18 +1960,39 @@ internal static class Program
             ExitThread();
         }
 
+        private static void SafeCancel(CancellationTokenSource? cts)
+        {
+            if (cts is null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (!cts.IsCancellationRequested)
+                {
+                    cts.Cancel();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // 已释放时静默忽略
+            }
+        }
+
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && !_disposed)
             {
+                _disposed = true;
                 _exiting = true;
                 _refreshTimer.Stop();
                 _refreshTimer.Dispose();
                 _usageWatcher.Dispose();
-                _activeProbeCts?.Cancel();
+                SafeCancel(_activeProbeCts);
                 _activeProbeCts?.Dispose();
                 _activeProbeCts = null;
-                _shutdownCts.Cancel();
+                SafeCancel(_shutdownCts);
                 _activateEvent?.Dispose();
                 _shutdownCts.Dispose();
                 _indexCache.Dispose();

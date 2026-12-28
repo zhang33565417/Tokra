@@ -422,7 +422,7 @@ public sealed class AppHeaderBar : Panel
         bool compactRow2 = w < DarkPalette.S(1050f, dpi);
 
         _tabSelector.Density = compactRow2 ? PillDisplayDensity.Short : PillDisplayDensity.Full;
-        _tabSelector.HorizontalItemPadPx = compactRow2 ? 8.2f : 10.6f;
+        _tabSelector.HorizontalItemPadPx = compactRow2 ? 6.5f : 10.6f;
         Size tabSize = _tabSelector.GetPreferredBarSize(ctrlH2);
         _tabSelector.Bounds = new Rectangle(padX, row2Top, tabSize.Width, ctrlH2);
 
@@ -439,13 +439,13 @@ public sealed class AppHeaderBar : Panel
             r2Right = _unitButton.Left - DarkPalette.S(6f, dpi);
 
             _toolSelector.Density = compactRow2 ? PillDisplayDensity.Short : PillDisplayDensity.Full;
-            _toolSelector.HorizontalItemPadPx = compactRow2 ? 6.8f : 8.2f;
+            _toolSelector.HorizontalItemPadPx = compactRow2 ? 6.5f : 8.2f;
             Size toolSize = _toolSelector.GetPreferredBarSize(ctrlH2);
             _toolSelector.Bounds = new Rectangle(r2Right - toolSize.Width, row2Top, toolSize.Width, ctrlH2);
             r2Right = _toolSelector.Left - DarkPalette.S(6f, dpi);
 
             _rangeSelector.Density = compactRow2 ? PillDisplayDensity.Short : PillDisplayDensity.Full;
-            _rangeSelector.HorizontalItemPadPx = compactRow2 ? 7.2f : 8.8f;
+            _rangeSelector.HorizontalItemPadPx = compactRow2 ? 6.5f : 8.8f;
             Size rangeSize = _rangeSelector.GetPreferredBarSize(ctrlH2);
             int rangeX = Math.Max(_tabSelector.Right + DarkPalette.S(8f, dpi), r2Right - rangeSize.Width);
             _rangeSelector.Bounds = new Rectangle(rangeX, row2Top, Math.Max(60, r2Right - rangeX), ctrlH2);

@@ -51,7 +51,7 @@ public static class CodexPassiveHealthAnalyzer
         {
             foreach (var s in sessions)
             {
-                if (s.Tool != ToolSource.Codex || string.IsNullOrWhiteSpace(s.ModelName) || s.ContextWindowTokens <= 0)
+                if (s.Tool != ToolSource.Codex || !s.ContextWindowObserved || string.IsNullOrWhiteSpace(s.ModelName) || s.ContextWindowTokens <= 0)
                 {
                     continue;
                 }
@@ -250,7 +250,9 @@ public static class CodexPassiveHealthAnalyzer
         }
 
         // 仅保留有效生成轮次，避免极短 tool call 确认造成误报
-        var validTurns = ordered.Where(s => s.OutputTokens >= MinValidOutputTokens).ToList();
+        string? sampleEffort = ordered.LastOrDefault(s => !string.IsNullOrWhiteSpace(s.Effort))?.Effort;
+        var validTurns = ordered.Where(s => s.ReasoningReported && s.OutputTokens >= MinValidOutputTokens &&
+            (string.IsNullOrWhiteSpace(sampleEffort) || string.Equals(sampleEffort, s.Effort, StringComparison.OrdinalIgnoreCase))).ToList();
         var recentWindowTurns = validTurns.Count > 5
             ? validTurns.GetRange(validTurns.Count - 5, 5)
             : validTurns;
@@ -383,7 +385,7 @@ public static class CodexPassiveHealthAnalyzer
                 Reason: shareInfo + cliffNote,
                 RecentReasoningShare: recentShare,
                 HistoricalReasoningShare: historicalShare,
-                LatestContextWindow: latestWindow > 0 ? latestWindow : realBaselineWindow,
+                LatestContextWindow: latestWindow,
                 BaselineContextWindow: realBaselineWindow,
                 RecentSampleCount: recentWindowTurns.Count,
                 ConsecutiveLowReasoningTurns: consecutiveLow,
@@ -403,7 +405,7 @@ public static class CodexPassiveHealthAnalyzer
             Reason: fallbackInfo,
             RecentReasoningShare: recentShare,
             HistoricalReasoningShare: historicalShare,
-            LatestContextWindow: latestWindow > 0 ? latestWindow : realBaselineWindow,
+            LatestContextWindow: latestWindow,
             BaselineContextWindow: realBaselineWindow,
             RecentSampleCount: recentWindowTurns.Count,
             ConsecutiveLowReasoningTurns: 0,
@@ -508,11 +510,14 @@ public static class CodexPassiveHealthAnalyzer
             _ => string.Empty
         };
 
+        string? activeHeadline = candidate.LatestProbe is { Succeeded: true } latest &&
+            (now - latest.ProbedAt).TotalMinutes <= CodexModelHealthView.ActiveProbeFreshMinutes
+            ? latest.Headline : null;
         string hint = level switch
         {
-            CodexHealthLevel.Degraded => $"{candidate.ModelName}：{candidate.LatestProbe?.Headline ?? candidate.Passive?.Reason ?? "检测到路由异常"}（可打开主窗口「模型体检」复测）",
-            CodexHealthLevel.Suspected => $"{candidate.ModelName}：{candidate.Passive?.Reason ?? "思考水位偏低"}（可打开主窗口「模型体检」验真）",
-            CodexHealthLevel.Healthy => $"{candidate.ModelName}：{candidate.LatestProbe?.Headline ?? candidate.Passive?.Reason ?? "思考与路由正常"}",
+            CodexHealthLevel.Degraded => $"{candidate.ModelName}：{activeHeadline ?? candidate.Passive?.Reason ?? "检测到路由异常"}（可打开主窗口「模型体检」复测）",
+            CodexHealthLevel.Suspected => $"{candidate.ModelName}：{activeHeadline ?? candidate.Passive?.Reason ?? "思考水位偏低"}（可打开主窗口「模型体检」验真）",
+            CodexHealthLevel.Healthy => $"{candidate.ModelName}：{activeHeadline ?? candidate.Passive?.Reason ?? "思考与路由正常"}",
             _ => string.Empty
         };
 

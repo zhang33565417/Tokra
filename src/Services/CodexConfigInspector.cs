@@ -32,16 +32,7 @@ public sealed class CodexConfigInspector
         }
         else
         {
-            string? envHome = Environment.GetEnvironmentVariable("CODEX_HOME");
-            if (!string.IsNullOrWhiteSpace(envHome))
-            {
-                _codexHomeDir = envHome.Trim().Trim('"');
-            }
-            else
-            {
-                string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                _codexHomeDir = Path.Combine(userProfile, ".codex");
-            }
+            _codexHomeDir = DataSourcePaths.ResolveCodexHome();
         }
     }
 

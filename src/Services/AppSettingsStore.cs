@@ -99,7 +99,7 @@ public sealed class AppSettingsStore
                 return new AppSettings();
             }
 
-            if (!Enum.IsDefined(typeof(TimeRangePreset), loaded.LastRange))
+            if (!Enum.IsDefined(typeof(TimeRangePreset), loaded.LastRange) || loaded.LastRange == TimeRangePreset.Custom)
             {
                 loaded.LastRange = TimeRangePreset.Today;
             }

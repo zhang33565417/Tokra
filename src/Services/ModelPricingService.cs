@@ -23,7 +23,12 @@ public static class ModelPricingService
         double EstimatedCostUsd,
         double CacheSavedUsd,
         bool IsFreeModel,
-        bool IsFallbackRate);
+        bool IsFallbackRate,
+        bool IsCustom = false)
+    {
+        public PriceSource Source => IsFreeModel ? PriceSource.Free : IsCustom ? PriceSource.Custom :
+            IsFallbackRate ? PriceSource.Fallback : PriceSource.Family;
+    }
 
     private static readonly PricingRate FreeRate = new(0.0, 0.0, 0.0, 0.0, IsFree: true);
     private static readonly PricingRate FallbackRate = new(1.00, 0.15, 1.00, 4.00, IsFallback: true);
@@ -467,13 +472,17 @@ public static class ModelPricingService
         long uncachedInputTokens,
         long cacheReadTokens,
         long cacheWriteTokens,
-        long outputTokens)
+        long outputTokens,
+        ModelPrice? custom = null)
     {
         PricingRate rate = ResolveRate(modelName, providerHint);
         if (rate.IsFree)
         {
             return new CostEstimate(0.0, 0.0, IsFreeModel: true, IsFallbackRate: false);
         }
+
+        if (custom != null)
+            rate = new PricingRate(custom.Input, custom.Read, custom.Write, custom.Output);
 
         long uncached = Math.Max(0L, uncachedInputTokens);
         long cacheRead = Math.Max(0L, cacheReadTokens);
@@ -495,7 +504,7 @@ public static class ModelPricingService
             EstimatedCostUsd: Math.Max(0.0, estCost),
             CacheSavedUsd: saved,
             IsFreeModel: false,
-            IsFallbackRate: rate.IsFallback);
+            IsFallbackRate: rate.IsFallback, IsCustom: custom != null);
     }
 
     public static long GetDefaultContextWindow(string? modelName, string? providerHint = null)

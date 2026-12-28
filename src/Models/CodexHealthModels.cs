@@ -95,7 +95,8 @@ public sealed record CodexPassiveTurnSample(
     long InputTokens,
     long CacheReadTokens,
     long OutputTokens,
-    long ReasoningTokens)
+    long ReasoningTokens,
+    bool ReasoningReported = true)
 {
     public double ReasoningShare => OutputTokens > 0
         ? Math.Clamp((double)ReasoningTokens / OutputTokens, 0.0, 1.0)
@@ -155,7 +156,8 @@ public sealed record CodexProbeResult(
     IReadOnlyList<CodexProbeCaseResult> Cases,
     string RawReplyPreview,
     bool UsedBaselineComparison,
-    double? ReasoningRatioVsBaseline);
+    double? ReasoningRatioVsBaseline,
+    bool? ReasoningReported = null);
 
 /// <summary>
 /// 用户手动锁定（或由满血验真保存）的个人满血基线。

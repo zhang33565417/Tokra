@@ -19,7 +19,7 @@ namespace Tokra.Services;
 /// </summary>
 public sealed class CollectorIndexCache : IDisposable
 {
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 5;
     public const byte UnknownHour = 255;
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
@@ -52,7 +52,7 @@ public sealed class CollectorIndexCache : IDisposable
         else
         {
             var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            _cachePath = Path.Combine(localAppData, "Tokra", "collector-index-v4.json");
+            _cachePath = Path.Combine(localAppData, "Tokra", "collector-index-v5.json");
             _usingDefaultPath = true;
         }
     }
@@ -522,7 +522,8 @@ public sealed class CollectorIndexCache : IDisposable
         long LastWriteTicksUtc,
         long TotalCalls,
         CompactBucket[] Buckets,
-        string[] DshDates);
+        string[] DshDates,
+        string? Boundary = null);
 
     public sealed record CachedClaudeMessage(
         string ResponseId,
@@ -577,7 +578,8 @@ public sealed class CollectorIndexCache : IDisposable
         CompactBucket[] Buckets,
         string[] CoveredDates,
         string[] ResponseIds,
-        CachedClaudeMagpieSession[] Sessions);
+        CachedClaudeMagpieSession[] Sessions,
+        string? Boundary = null);
 
     public sealed record CachedSessionMeta(
         string SessionId,

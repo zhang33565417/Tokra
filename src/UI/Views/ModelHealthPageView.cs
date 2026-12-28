@@ -911,6 +911,8 @@ public sealed class ModelHealthPageView : Panel
     {
         private readonly ThemedToolTip _toolTip;
         private readonly TextBox _customInput;
+        private Font? _customInputFont;
+        private int _customInputFontDpi;
 
         private CodexHealthStateSnapshot _state = CodexHealthStateSnapshot.Empty;
         private List<CodexCatalogModel> _allCatalog = [];
@@ -985,9 +987,57 @@ public sealed class ModelHealthPageView : Panel
         {
             _customInput.BackColor = DarkPalette.Surface;
             _customInput.ForeColor = DarkPalette.TextPrimary;
-            _customInput.Font?.Dispose();
-            _customInput.Font = DarkPalette.CreateMonoPixelFont(10.6f, DeviceDpi, FontStyle.Regular);
+            EnsureCustomInputFont();
             Invalidate();
+        }
+
+        private void EnsureCustomInputFont()
+        {
+            int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+            if (_customInputFont is not null && _customInputFontDpi == dpi)
+            {
+                return;
+            }
+
+            Font? oldFont = _customInputFont;
+            Font nextFont = DarkPalette.CreateMonoPixelFont(10.6f, dpi, FontStyle.Regular);
+            _customInput.Font = nextFont;
+            if (ReferenceEquals(_customInput.Font, nextFont))
+            {
+                _customInputFont = nextFont;
+                _customInputFontDpi = dpi;
+                if (oldFont is not null && !ReferenceEquals(oldFont, Control.DefaultFont))
+                {
+                    oldFont.Dispose();
+                }
+            }
+            else
+            {
+                // WinForms Control.Font 按值判等时会保留旧实例引用，此时不能销毁 oldFont
+                nextFont.Dispose();
+                _customInputFontDpi = dpi;
+            }
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            EnsureCustomInputFont();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            // 先释放子控件（含 _customInput），再销毁其使用的自定义字体，绝不碰 Control.DefaultFont
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                if (_customInputFont is not null && !ReferenceEquals(_customInputFont, Control.DefaultFont))
+                {
+                    _customInputFont.Dispose();
+                }
+
+                _customInputFont = null;
+            }
         }
 
         public void UpdateState(
@@ -1826,7 +1876,7 @@ public sealed class ModelHealthPageView : Panel
                 return;
             }
 
-            bool disabled = _state.IsAnyProbing || _selectedModel is null;
+            bool disabled = _state.IsAnyProbing || _selectedModel is null || string.IsNullOrWhiteSpace(_state.EffectiveConfig.CodexExePath);
             bool hovered = _hoveredTag == "probe" && !disabled;
             float rad = DarkPalette.Sf(DarkPalette.ControlRadius, dpi);
             using var font = DarkPalette.CreateUiPixelFont(10.8f, dpi, FontStyle.Bold);
@@ -1939,9 +1989,10 @@ public sealed class ModelHealthPageView : Panel
 
             if (!_probeBtnRect.IsEmpty && _probeBtnRect.Contains(pt))
             {
+                if (string.IsNullOrWhiteSpace(_state.EffectiveConfig.CodexExePath)) return string.Empty;
                 tip = _state.IsAnyProbing
                     ? $"正在无痕探测 {_state.ProbingModelName} ({_state.ProbingEffort})..."
-                    : $"立即对 {_selectedModel?.DisplayName} ({_selectedEffort}) 发起 1 次无痕三合一微探针（约 5-10 秒，不写入会话记录）";
+                    : $"立即对 {_selectedModel?.DisplayName} ({_selectedEffort}) 发起一次联网体检，可能消耗额度";
                 return "probe";
             }
 
@@ -2252,7 +2303,7 @@ public sealed class ModelHealthPageView : Panel
             using var guideBrush = new SolidBrush(DarkPalette.TextSecondary);
             string guide = _state.IsAnyProbing
                 ? $"正在无痕探测 {_state.ProbingModelName} ({_state.ProbingEffort})，通常 5-10 秒返回结果..."
-                : "点击上方「开始体检」按钮发起 1 次无痕三合一微探针：\n动态测试多步状态逆推 + 反转索引 + 三元逻辑，实时捕获真实思考水位且不留任何会话记录。";
+                : "手动体检会通过 Codex 联网，可能消耗额度。\n本地日志分析免费。单次结果仅供参考。";
             g.DrawString(guide, specFont, guideBrush, new RectangleF(padX + DarkPalette.Sf(16f, dpi), ty, contentW - DarkPalette.Sf(32f, dpi), DarkPalette.Sf(44f, dpi)), sfC);
         }
 
@@ -2419,7 +2470,7 @@ public sealed class ModelHealthPageView : Panel
             }
 
             double thinkPct = r.OutputTokens > 0 ? Math.Clamp((double)r.ReasoningTokens / r.OutputTokens * 100.0, 0.0, 100.0) : 0.0;
-            string thinkSub = r.UsedBaselineComparison && r.ReasoningRatioVsBaseline.HasValue
+            string thinkSub = r.ReasoningReported == false ? "未报告" : r.UsedBaselineComparison && r.ReasoningRatioVsBaseline.HasValue
                 ? $"基线 {r.ReasoningRatioVsBaseline.Value * 100.0:0}%"
                 : (r.OutputTokens > 0 ? $"占总输出 {thinkPct:0}%" : "无输出");
 
@@ -2439,7 +2490,7 @@ public sealed class ModelHealthPageView : Panel
 
             (string Label, string Num, string Unit, string Sub, Color Col)[] kpis =
             [
-                ("思考输出", r.ReasoningTokens.ToString("N0", CultureInfo.InvariantCulture), " tok", thinkSub, r.ReasoningTokens > 0 ? DarkPalette.AccentThink : verdictCol),
+                ("思考输出", r.ReasoningReported == false ? "--" : r.ReasoningTokens.ToString("N0", CultureInfo.InvariantCulture), " tok", thinkSub, r.ReasoningTokens > 0 ? DarkPalette.AccentThink : verdictCol),
                 ("往返耗时", elapsedVal, " s", elapsedSub, DarkPalette.TextPrimary),
                 ("命中缓存", cacheVal, r.CachedInputTokens > 0 ? "" : " tok", cacheSub, r.CachedInputTokens > 0 ? DarkPalette.CacheHigh : DarkPalette.TextSecondary),
                 ("上下文窗口", winVal, "", winSub, DarkPalette.PillActiveText)
@@ -3295,7 +3346,7 @@ public sealed class ModelHealthPageView : Panel
                         CodexHealthLevel.Healthy => "✓ 满血",
                         CodexHealthLevel.Suspected => "⚠ 疑似",
                         CodexHealthLevel.Degraded => "× 异常",
-                        _ => "完成"
+                        _ => "数据不足"
                     };
                 var vCell = Cell(colX[3], colW[3], rowY, rowH, dpi);
                 float vw = Math.Min(vCell.Width, MeasureNoWrapWidth(g, vLabel, pillBold) + DarkPalette.Sf(15f, dpi));
@@ -3327,7 +3378,7 @@ public sealed class ModelHealthPageView : Panel
                 else
                 {
                     double share = row.OutputTokens > 0 ? Math.Clamp((double)row.ReasoningTokens / row.OutputTokens, 0.0, 1.0) : 0.0;
-                    string thinkText = row.OutputTokens > 0 ? $"{row.ReasoningTokens} ({share * 100.0:0}%)" : $"{row.ReasoningTokens}";
+                    string thinkText = row.ReasoningReported == false ? "未报告" : row.OutputTokens > 0 ? $"{row.ReasoningTokens} ({share * 100.0:0}%)" : $"{row.ReasoningTokens}";
                     float textW = MeasureNoWrapWidth(g, thinkText, uiBold) + DarkPalette.Sf(4f, dpi);
                     using (var thb = new SolidBrush(row.ReasoningTokens > 0 ? DarkPalette.AccentThink : DarkPalette.TextMuted))
                     {

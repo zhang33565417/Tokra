@@ -16,7 +16,7 @@ namespace Tokra.Services;
 /// caches normalized hourly usage events in memory, and builds time-sliced,
 /// tool-filterable TokenSnapshots with real hourly/daily analytics and cost estimates.
 /// </summary>
-public sealed class TokenAggregatorService
+public sealed partial class TokenAggregatorService
 {
     private static readonly ToolSource[] OrderedTools =
     {
@@ -37,8 +37,15 @@ public sealed class TokenAggregatorService
 
     public bool LastRefreshHadHeavyParse { get; private set; }
 
-    public TokenAggregatorService()
-        : this(DataSourcePaths.CreateDefault(), new CollectorIndexCache())
+    private readonly Dictionary<string, ModelPrice> _prices;
+    private readonly Dictionary<string, int> _cacheSeconds;
+    private readonly int _defaultCacheSeconds;
+    private readonly string? _configurationWarning;
+
+    public TokenAggregatorService() : this(AnalysisOptions.Load()) { }
+
+    public TokenAggregatorService(AnalysisOptions options)
+        : this(options.ResolvePaths(), new CollectorIndexCache(), options)
     {
     }
 
@@ -47,8 +54,14 @@ public sealed class TokenAggregatorService
     {
     }
 
-    public TokenAggregatorService(DataSourcePaths paths, CollectorIndexCache? indexCache)
+    public TokenAggregatorService(DataSourcePaths paths, CollectorIndexCache? indexCache, AnalysisOptions? options = null)
     {
+        options ??= new();
+        options.Validate();
+        _configurationWarning = options.Warning;
+        _prices = new(options.Prices, StringComparer.OrdinalIgnoreCase);
+        _cacheSeconds = new(options.CacheSeconds, StringComparer.OrdinalIgnoreCase);
+        _defaultCacheSeconds = options.DefaultCacheSeconds;
         var effectivePaths = paths ?? DataSourcePaths.CreateDefault();
         _indexCache = indexCache;
         _antigravityCollector = new AntigravityCollector(
@@ -89,6 +102,8 @@ public sealed class TokenAggregatorService
         ToolSource? toolFilter,
         CancellationToken cancellationToken = default)
     {
+        if (range == TimeRangePreset.Custom)
+            throw new ArgumentException("自定义日期请先刷新 Today，再调用 QueryPeriod(from, to, tool)。", nameof(range));
         await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -117,6 +132,7 @@ public sealed class TokenAggregatorService
             var combinedSessions = new List<CollectorSessionData>(totalSessionCount);
             var diagnostics = new List<SourceDiagnostic>(results.Length);
             var warnings = new List<string>();
+            if (_configurationWarning != null) warnings.Add(_configurationWarning);
 
             foreach (var r in results)
             {
@@ -244,20 +260,32 @@ public sealed class TokenAggregatorService
         return $"{(clamped * 100.0).ToString("0.0", CultureInfo.InvariantCulture)}%";
     }
 
-    private static TokenSnapshot BuildSnapshot(
+    private ModelPricingService.CostEstimate Estimate(string model, string provider,
+        long input, long read, long write, long output)
+    {
+        _prices.TryGetValue(model, out var custom);
+        return ModelPricingService.Estimate(model, provider, input, read, write, output, custom);
+    }
+
+    private TokenSnapshot BuildSnapshot(
         CachedDataset dataset,
         TimeRangePreset range,
         ToolSource? toolFilter,
-        DateTimeOffset? nowOverride)
+        DateTimeOffset? nowOverride,
+        DateOnly? from = null, DateOnly? to = null)
     {
         DateTimeOffset nowLocal = (nowOverride ?? DateTimeOffset.Now).ToLocalTime();
         DateTime localToday = nowLocal.Date;
+        if (range == TimeRangePreset.Custom && (from is null || to is null || from > to))
+            throw new ArgumentException("请指定有效起止日期");
+        DateTime rangeEnd = to?.ToDateTime(TimeOnly.MinValue) ?? localToday;
         DateTime minLocalDate = range switch
         {
             TimeRangePreset.Today => localToday,
             TimeRangePreset.Last7Days => localToday.AddDays(-6),
             TimeRangePreset.Last30Days => localToday.AddDays(-29),
             TimeRangePreset.AllTime => DateTime.MinValue,
+            TimeRangePreset.Custom => from!.Value.ToDateTime(TimeOnly.MinValue),
             _ => localToday
         };
         DateTime minHeatmapDate = localToday.AddDays(-363);
@@ -327,7 +355,7 @@ public sealed class TokenAggregatorService
             string modelName = ModelPricingService.NormalizeModelName(ev.Tool, ev.ModelName);
             var modelKey = new ModelKey(ev.Tool, modelName);
 
-            var evCost = ModelPricingService.Estimate(modelName, ev.Provider, uncached, cacheRead, cacheWrite, output);
+            var evCost = Estimate(modelName, ev.Provider, uncached, cacheRead, cacheWrite, output);
 
             // 全历史最省钱模型统计
             if (!allTimeModelAccum.TryGetValue(modelKey, out var allM))
@@ -356,11 +384,12 @@ public sealed class TokenAggregatorService
                 }
             }
 
+            bool inRange = evDate >= minLocalDate && evDate <= rangeEnd;
             // 近期 5 小时滑动窗口 & 实时速率桶（仅统计具备真实小时精度的事件）
             if (ev.HasHourPrecision)
             {
                 DateTime evHourStart = new(evLocal.Year, evLocal.Month, evLocal.Day, evLocal.Hour, 0, 0, DateTimeKind.Local);
-                if (evHourStart >= rolling5hStart && evHourStart <= nowHourStart)
+                if (inRange && evHourStart >= rolling5hStart && evHourStart <= nowHourStart)
                 {
                     rolling5hTotal += evTotalTokens;
                     switch (ev.Tool)
@@ -395,11 +424,6 @@ public sealed class TokenAggregatorService
             }
 
             // 按选中时间范围过滤
-            bool inRange = range == TimeRangePreset.AllTime
-                || (range == TimeRangePreset.Today
-                    ? evDate == localToday
-                    : evDate >= minLocalDate && evDate <= localToday);
-
             if (!inRange)
             {
                 continue;
@@ -478,7 +502,8 @@ public sealed class TokenAggregatorService
                 ReasoningTokens: acc.ReasoningTokens,
                 EstimatedCostUsd: acc.EstimatedCostUsd,
                 CacheSavedUsd: acc.CacheSavedUsd,
-                IsFreeModel: acc.IsAllFree));
+                IsFreeModel: acc.IsAllFree,
+                PriceSource: acc.Source));
         }
 
         byModel.Sort(static (a, b) =>
@@ -588,9 +613,8 @@ public sealed class TokenAggregatorService
 
         BuildProjectsAndSessions(
             dataset.Sessions,
-            range,
             toolFilter,
-            localToday,
+            rangeEnd,
             minLocalDate,
             nowLocal,
             totalCalls,
@@ -650,7 +674,13 @@ public sealed class TokenAggregatorService
             Diagnostics: dataset.Diagnostics,
             Warnings: dataset.Warnings,
             Analytics: analytics,
-            ToolFilter: toolFilter);
+            ToolFilter: toolFilter,
+            From: range != TimeRangePreset.AllTime ? DateOnly.FromDateTime(minLocalDate)
+                : rangeDailySeries.Count > 0 && TryDateOnlyFromYmd(rangeDailySeries[0].DateYmd, out var first)
+                    ? first : DateOnly.FromDateTime(rangeEnd),
+            To: DateOnly.FromDateTime(rangeEnd),
+            CacheTtlSeconds: globalLastActivityModel != null && _cacheSeconds.TryGetValue(globalLastActivityModel, out int ttl)
+                ? ttl : _defaultCacheSeconds);
     }
 
     private static List<DailyBucketSummary> BuildSortedDailyList(Dictionary<int, DailyAcc> map)
@@ -766,9 +796,8 @@ public sealed class TokenAggregatorService
         return false;
     }
 
-    private static void BuildProjectsAndSessions(
+    private void BuildProjectsAndSessions(
         IReadOnlyList<CollectorSessionData> rawSessions,
-        TimeRangePreset range,
         ToolSource? toolFilter,
         DateTime localToday,
         DateTime minLocalDate,
@@ -834,10 +863,7 @@ public sealed class TokenAggregatorService
             for (int i = 0; i < buckets.Length; i++)
             {
                 var b = buckets[i];
-                bool inRange = range == TimeRangePreset.AllTime
-                    || (range == TimeRangePreset.Today
-                        ? b.DateYmd == todayYmd
-                        : b.DateYmd >= minYmd && b.DateYmd <= todayYmd);
+                bool inRange = b.DateYmd >= minYmd && b.DateYmd <= todayYmd;
                 if (!inRange)
                 {
                     continue;
@@ -861,7 +887,7 @@ public sealed class TokenAggregatorService
                 reasoning += Math.Max(0, b.Reasoning);
 
                 string bucketModel = ModelPricingService.NormalizeModelName(raw.Tool, b.Model);
-                var cost = ModelPricingService.Estimate(bucketModel, b.Provider, bUncached, bCacheRead, bCacheWrite, bOutput);
+                var cost = Estimate(bucketModel, b.Provider, bUncached, bCacheRead, bCacheWrite, bOutput);
                 estCost += cost.EstimatedCostUsd;
                 cacheSaved += cost.CacheSavedUsd;
 
@@ -916,7 +942,8 @@ public sealed class TokenAggregatorService
                 LastContextTokens: Math.Max(0L, raw.Meta.LastContextTokens),
                 ContextWindowTokens: ctxWin,
                 LastActivityAt: lastActivity,
-                IsActiveNow: isActive));
+                IsActiveNow: isActive,
+                ContextWindowObserved: raw.Tool == ToolSource.Codex && raw.Meta.ContextWindowTokens > 0));
 
             if (!string.IsNullOrEmpty(wsPath))
             {
@@ -1242,6 +1269,7 @@ public sealed class TokenAggregatorService
         public long ReasoningTokens { get; private set; }
         public double EstimatedCostUsd { get; private set; }
         public double CacheSavedUsd { get; private set; }
+        public PriceSource Source { get; private set; }
         public bool IsAllFree => _hasAnyCostSample && _allFree;
         public long TotalTokens => UncachedInputTokens + CacheReadTokens + CacheWriteTokens + OutputTokens;
 
@@ -1274,6 +1302,7 @@ public sealed class TokenAggregatorService
             ReasoningTokens += reasoning;
             EstimatedCostUsd += costEstimate.EstimatedCostUsd;
             CacheSavedUsd += costEstimate.CacheSavedUsd;
+            Source = _hasAnyCostSample && Source != costEstimate.Source ? PriceSource.Mixed : costEstimate.Source;
             _hasAnyCostSample = true;
             if (!costEstimate.IsFreeModel)
             {

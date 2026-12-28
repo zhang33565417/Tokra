@@ -14,7 +14,7 @@ using Tokra.Models;
 namespace Tokra.Services;
 
 /// <summary>
-/// 持久化管理用户的“个人满血基线”与最近 12 次 Codex 路由验真历史。
+/// 持久化管理用户的“个人满血基线”与最近 24 次 Codex 路由验真历史。
 /// 独立落盘至 %LOCALAPPDATA%\Tokra\codex-health-state.json，绝不污染本地会话统计。
 /// </summary>
 public sealed class CodexHealthStore

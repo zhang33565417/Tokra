@@ -682,8 +682,8 @@ public sealed class SegmentedPillBar<T> : Control where T : notnull
     public Size GetPreferredBarSize(int height)
     {
         int dpi = DeviceDpi;
-        float padOuter = DarkPalette.Sf(3f, dpi);
-        float segGap = DarkPalette.Sf(2f, dpi);
+        float padOuter = DarkPalette.Sf(3.5f, dpi);
+        float segGap = DarkPalette.Sf(2.5f, dpi);
         float totalW = padOuter * 2f;
 
         using var bmp = new Bitmap(1, 1);
@@ -720,7 +720,7 @@ public sealed class SegmentedPillBar<T> : Control where T : notnull
         bool hasText = !string.IsNullOrEmpty(text);
 
         float padX = hasText
-            ? DarkPalette.Sf(Density == PillDisplayDensity.Full ? HorizontalItemPadPx : Math.Max(7.5f, HorizontalItemPadPx - 2.2f), dpi)
+            ? DarkPalette.Sf(Density == PillDisplayDensity.Full ? HorizontalItemPadPx : Math.Max(4f, HorizontalItemPadPx - 2.2f), dpi)
             : DarkPalette.Sf(7.5f, dpi);
 
         float prefixW = 0f;

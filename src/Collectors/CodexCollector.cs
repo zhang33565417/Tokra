@@ -37,9 +37,10 @@ public sealed class CodexCollector
     private readonly string _sessionIndexPath;
     private readonly CollectorIndexCache? _indexCache;
     private readonly ConcurrentDictionary<string, CachedJsonlEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, CachedTailSamples> _tailSamplesCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ReadCheckpoint> _checkpoints = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _tailSamplesSync = new();
 
+    private readonly Dictionary<string, MergedSession> _mergedSessions = new(StringComparer.OrdinalIgnoreCase);
     private FileStamp _sessionIndexStamp;
     private Dictionary<string, string> _sessionTitles = new(StringComparer.OrdinalIgnoreCase);
 
@@ -120,6 +121,7 @@ public sealed class CodexCollector
         long parsedBytes = 0;
         int prunedCount = 0;
         long totalCallsLoaded = 0;
+        var parsedFiles = new List<(string Path, CachedJsonlEntry Entry)>(files.Count);
         byte[]? readBuffer = null;
         byte[]? lineBuffer = null;
 
@@ -147,47 +149,21 @@ public sealed class CodexCollector
             if (_cache.TryGetValue(filePath, out var cached) && cached.Stamp == stamp)
             {
                 cacheHits++;
-                if (cached.Events.Length > 0)
-                {
-                    allEvents.AddRange(cached.Events);
-                    for (int i = 0; i < cached.Events.Length; i++)
-                    {
-                        totalCallsLoaded += cached.Events[i].CallCount;
-                    }
-
-                    var enriched = EnrichSessionMeta(filePath, cached.Buckets, cached.Session);
-                    if (enriched is not null)
-                    {
-                        sessions.Add(new CollectorSessionData(ToolSource.Codex, enriched, cached.Buckets));
-                    }
-                }
-
+                if (cached.Events.Length > 0) parsedFiles.Add((filePath, cached));
                 continue;
             }
 
             readBuffer ??= new byte[ReadBufferSize];
             lineBuffer ??= new byte[InitialLineBufferSize];
-
-            if (TryParseJsonlFile(filePath, stamp, readBuffer, ref lineBuffer, out var fileBuckets, out var parsedSession, out var fileWarning))
+            _checkpoints.TryGetValue(filePath, out var prior);
+            if (TryParseJsonlFile(filePath, stamp, readBuffer, ref lineBuffer, out var entry,
+                    out var checkpoint, out var fileWarning, prior, 18))
             {
                 parsedNow++;
-                parsedBytes += Math.Max(0, stamp.Length);
-                var fileEvents = BucketsToEvents(fileBuckets);
-                var enriched = fileBuckets.Length > 0 ? EnrichSessionMeta(filePath, fileBuckets, parsedSession) : null;
-                _cache[filePath] = new CachedJsonlEntry(stamp, fileEvents, fileBuckets, enriched);
-                if (fileEvents.Length > 0)
-                {
-                    allEvents.AddRange(fileEvents);
-                    for (int i = 0; i < fileEvents.Length; i++)
-                    {
-                        totalCallsLoaded += fileEvents[i].CallCount;
-                    }
-
-                    if (enriched is not null)
-                    {
-                        sessions.Add(new CollectorSessionData(ToolSource.Codex, enriched, fileBuckets));
-                    }
-                }
+                parsedBytes += checkpoint.BytesRead;
+                _cache[filePath] = entry;
+                if (_checkpoints.Count < 60 || prior is not null) _checkpoints[filePath] = checkpoint;
+                if (entry.Events.Length > 0) parsedFiles.Add((filePath, entry));
             }
             else if (!string.IsNullOrWhiteSpace(fileWarning))
             {
@@ -195,12 +171,62 @@ public sealed class CodexCollector
             }
         }
 
+        // Copies can coexist during archiving. Resolve overlaps at turn precision only
+        // for colliding session IDs so two different turns in one hour are preserved.
+        var activeMerges = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in parsedFiles.GroupBy(x => x.Entry.Session!.SessionId, StringComparer.OrdinalIgnoreCase))
+        {
+            var latest = group.MaxBy(x => x.Entry.Session!.LastActivityUnixMs);
+            var buckets = latest.Entry.Buckets;
+            var events = latest.Entry.Events;
+            if (group.Count() > 1)
+            {
+                activeMerges.Add(group.Key);
+                var sources = group.Select(f => (f.Path, f.Entry.Stamp)).OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToArray();
+                if (!_mergedSessions.TryGetValue(group.Key, out var merged) || !sources.SequenceEqual(merged.Sources))
+                {
+                    var parts = new List<List<Turn>>();
+                    foreach (var file in sources)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        readBuffer ??= new byte[ReadBufferSize];
+                        lineBuffer ??= new byte[InitialLineBufferSize];
+                        var turns = new List<Turn>();
+                        if (!TryParseJsonlFile(file.Path, file.Stamp, readBuffer, ref lineBuffer,
+                            out _, out _, out var error, null, 1, turns))
+                        {
+                            warnings.Add($"合并 Codex 副本失败 ({Path.GetFileName(file.Path)}): {error}");
+                            break;
+                        }
+                        parsedBytes += file.Stamp.Length;
+                        parts.Add(turns);
+                    }
+                    merged = parts.Count == sources.Length
+                        ? new MergedSession(sources, MergeTurns(parts)) : null;
+                    if (merged != null) _mergedSessions[group.Key] = merged;
+                }
+                if (merged != null)
+                {
+                    buckets = merged.Buckets;
+                    events = BucketsToEvents(buckets);
+                }
+            }
+            var meta = EnrichSessionMeta(latest.Path, buckets, latest.Entry.Session);
+            if (meta is not null) sessions.Add(new CollectorSessionData(ToolSource.Codex, meta, buckets));
+            allEvents.AddRange(events);
+            foreach (var ev in events) totalCallsLoaded += ev.CallCount;
+        }
+
+        foreach (var key in _mergedSessions.Keys.Where(k => !activeMerges.Contains(k)).ToArray())
+            _mergedSessions.Remove(key);
+
         foreach (var key in _cache.Keys)
         {
             if (!uniquePaths.Contains(key))
             {
                 if (_cache.TryRemove(key, out _))
                 {
+                    _checkpoints.TryRemove(key, out _);
                     prunedCount++;
                 }
             }
@@ -299,14 +325,18 @@ public sealed class CodexCollector
         FileStamp stamp,
         byte[] readBuffer,
         ref byte[] lineBuffer,
-        out CollectorIndexCache.CompactBucket[] buckets,
-        out CollectorIndexCache.CachedSessionMeta? sessionMeta,
-        out string? warning)
+        out CachedJsonlEntry entry,
+        out ReadCheckpoint checkpoint,
+        out string? warning,
+        ReadCheckpoint? prior,
+        int sampleLimit,
+        List<Turn>? turns = null)
     {
-        buckets = Array.Empty<CollectorIndexCache.CompactBucket>();
-        sessionMeta = null;
+        entry = null!;
+        checkpoint = null!;
         warning = null;
-
+        CollectorIndexCache.CachedSessionMeta? sessionMeta = null;
+        CollectorIndexCache.CompactBucket[] buckets = [];
         var fallbackTime = stamp.LastWriteTicksUtc > 0
             ? new DateTimeOffset(stamp.LastWriteTicksUtc, TimeSpan.Zero).ToLocalTime()
             : DateTimeOffset.Now;
@@ -314,7 +344,7 @@ public sealed class CodexCollector
         string currentModel = CollectorIndexCache.InternString(DefaultModelName);
         bool hasPrevTotal = false;
         UsageCounters prevTotal = default;
-        var sessionState = new SessionParseState();
+        var sessionState = new SessionParseState { SessionId = ExtractSessionIdFromFileName(filePath) };
         List<UsageEvent>? rawEvents = null;
 
         try
@@ -326,12 +356,26 @@ public sealed class CodexCollector
                 FileShare.ReadWrite | FileShare.Delete,
                 bufferSize: ReadBufferSize);
 
+            sessionState.Turns = turns;
+            long start = 0;
+            if (prior is { Boundary: not null } && prior.Limit >= sampleLimit &&
+                prior.Entry.Stamp.Length < stamp.Length &&
+                LogBoundary.Capture(stream, prior.Entry.Stamp.Length) == prior.Boundary)
+            {
+                start = prior.Entry.Stamp.Length;
+                stream.Position = start;
+                currentModel = prior.Model;
+                hasPrevTotal = prior.HasTotal;
+                prevTotal = prior.Total;
+                sessionState = prior.State.Copy();
+                rawEvents = new List<UsageEvent>(prior.Entry.Events);
+            }
             int lineLen = 0;
             bool skipRestOfLine = false;
 
             while (true)
             {
-                int bytesRead = stream.Read(readBuffer, 0, readBuffer.Length);
+                int bytesRead = stream.Read(readBuffer, 0, (int)Math.Min(readBuffer.Length, stamp.Length - stream.Position));
                 if (bytesRead <= 0)
                 {
                     break;
@@ -412,9 +456,7 @@ public sealed class CodexCollector
                     ? sessionState.SessionId
                     : ExtractSessionIdFromFileName(filePath);
                 string primaryModel = ResolveDominantModel(buckets, currentModel);
-                long ctxWin = sessionState.ContextWindowTokens > 0
-                    ? sessionState.ContextWindowTokens
-                    : ModelPricingService.GetDefaultContextWindow(primaryModel, "OpenAI");
+                long ctxWin = sessionState.ContextWindowTokens;
 
                 sessionMeta = new CollectorIndexCache.CachedSessionMeta(
                     SessionId: sid,
@@ -428,6 +470,14 @@ public sealed class CodexCollector
                         : fallbackTime.ToUnixTimeMilliseconds());
             }
 
+            if (stream.Position != stamp.Length) throw new IOException("采集期间文件长度发生变化");
+            // An unterminated line can be a partial write. Only resume after a newline.
+            string? boundary = lineLen == 0 && !skipRestOfLine && stamp.Length > 0
+                ? LogBoundary.Capture(stream, stamp.Length) : null;
+            sessionState.Samples = TrimSamples(sessionState.Samples, sampleLimit).ToList();
+            entry = new CachedJsonlEntry(stamp, BucketsToEvents(buckets), buckets, sessionMeta);
+            checkpoint = new ReadCheckpoint(entry, boundary, currentModel, hasPrevTotal, prevTotal,
+                sessionState, sampleLimit, stamp.Length - start);
             return true;
         }
         catch (Exception ex)
@@ -476,7 +526,7 @@ public sealed class CodexCollector
         }
 
         ReadOnlySpan<byte> span = lineBuffer.AsSpan(offset, lineLen);
-        bool maybeSessionMeta = string.IsNullOrEmpty(sessionState.SessionId) && span.IndexOf(SessionMetaMarker) >= 0;
+        bool maybeSessionMeta = span.IndexOf(SessionMetaMarker) >= 0;
         bool maybeTurnContext = span.IndexOf(TurnContextMarker) >= 0;
         bool maybeTokenCount = span.IndexOf(TokenCountMarker) >= 0;
         if (!maybeSessionMeta && !maybeTurnContext && !maybeTokenCount)
@@ -512,6 +562,8 @@ public sealed class CodexCollector
                 if (root.TryGetProperty("payload", out var metaPayload) &&
                     metaPayload.ValueKind == JsonValueKind.Object)
                 {
+                    sessionState.Inherited |= new[] { "forked_from_id", "parent_session_id", "resumed_from", "forked_from" }
+                        .Any(key => TryGetString(metaPayload, key, out var parent) && !string.IsNullOrWhiteSpace(parent));
                     if (TryGetString(metaPayload, "id", out var sid) && !string.IsNullOrWhiteSpace(sid))
                     {
                         sessionState.SessionId = sid.Trim();
@@ -544,6 +596,24 @@ public sealed class CodexCollector
                     if (TryGetString(payload, "model", out var model) && !string.IsNullOrWhiteSpace(model))
                     {
                         currentModel = CollectorIndexCache.InternString(model.Trim());
+                    }
+
+                    if (TryGetString(payload, "effort", out var eff) && !string.IsNullOrWhiteSpace(eff))
+                    {
+                        sessionState.Effort = eff.Trim();
+                    }
+                    else if (TryGetString(payload, "reasoning_effort", out var reff) && !string.IsNullOrWhiteSpace(reff))
+                    {
+                        sessionState.Effort = reff.Trim();
+                    }
+                    else if (payload.TryGetProperty("collaboration_mode", out var cm)
+                        && cm.ValueKind == JsonValueKind.Object
+                        && cm.TryGetProperty("settings", out var settings)
+                        && settings.ValueKind == JsonValueKind.Object
+                        && TryGetString(settings, "reasoning_effort", out var ceff)
+                        && !string.IsNullOrWhiteSpace(ceff))
+                    {
+                        sessionState.Effort = ceff.Trim();
                     }
 
                     if (TryGetString(payload, "cwd", out var cwd) && !string.IsNullOrWhiteSpace(cwd))
@@ -602,6 +672,9 @@ public sealed class CodexCollector
             }
 
             UsageCounters effective;
+            bool firstOrReset = !hasPrevTotal || (hasTotal && (totalUsage.EffectiveTotal < prevTotal.EffectiveTotal ||
+                totalUsage.InputTokens < prevTotal.InputTokens || totalUsage.OutputTokens < prevTotal.OutputTokens));
+            bool hasTurn = hasLast && lastUsage.InputTokens + lastUsage.OutputTokens + lastUsage.CacheWriteInputTokens > 0;
             if (hasTotal)
             {
                 if (hasPrevTotal && totalUsage.EqualsCounters(prevTotal))
@@ -609,12 +682,11 @@ public sealed class CodexCollector
                     return;
                 }
 
-                if (!hasPrevTotal ||
-                    totalUsage.EffectiveTotal < prevTotal.EffectiveTotal ||
-                    totalUsage.InputTokens < prevTotal.InputTokens ||
-                    totalUsage.OutputTokens < prevTotal.OutputTokens)
+                if (firstOrReset)
                 {
-                    effective = totalUsage;
+                    // A normal file may start with a multi-call snapshot. Only discard prior
+                    // usage when a reset or explicit fork/resume proves the counters are inherited.
+                    effective = (hasPrevTotal || sessionState.Inherited) && hasTurn ? lastUsage : totalUsage;
                 }
                 else
                 {
@@ -658,6 +730,14 @@ public sealed class CodexCollector
                 sessionState.LastActivityUnixMs = evMs;
             }
 
+            var turn = hasTurn && firstOrReset ? lastUsage : effective;
+            if (turn.InputTokens + turn.OutputTokens > 0)
+            {
+                sessionState.Samples.Add(new CodexPassiveTurnSample(evMs, sessionState.SessionId, currentModel,
+                    sessionState.Effort, sessionState.ContextWindowTokens, Math.Max(0, turn.InputTokens),
+                    Math.Max(0, turn.CachedInputTokens), Math.Max(0, turn.OutputTokens),
+                    Math.Max(0, turn.ReasoningOutputTokens), turn.ReasoningReported));
+            }
             rawEvents ??= new List<UsageEvent>(16);
             rawEvents.Add(new UsageEvent(
                 Tool: ToolSource.Codex,
@@ -671,6 +751,9 @@ public sealed class CodexCollector
                 ReasoningTokens: reasoning,
                 CallCount: 1,
                 SourceTag: "jsonl"));
+            // Keep raw identities only when resolving multiple files for the same session.
+            sessionState.Turns?.Add(new Turn(rawEvents[^1], hasTotal ? totalUsage : lastUsage,
+                firstOrReset && hasTurn ? lastUsage : null));
         }
     }
 
@@ -797,9 +880,7 @@ public sealed class CodexCollector
         }
 
         long ctxUsed = existing?.LastContextTokens ?? 0;
-        long ctxWin = existing is { ContextWindowTokens: > 0 }
-            ? existing.ContextWindowTokens
-            : ModelPricingService.GetDefaultContextWindow(primaryModel, "OpenAI");
+        long ctxWin = existing?.ContextWindowTokens ?? 0;
 
         return new CollectorIndexCache.CachedSessionMeta(
             SessionId: sid,
@@ -860,7 +941,9 @@ public sealed class CodexCollector
         long reasoning = ReadInt64(elem, "reasoning_output_tokens");
         long total = ReadInt64(elem, "total_tokens");
 
-        counters = new UsageCounters(input, cached, cacheWrite, output, reasoning, total);
+        counters = new UsageCounters(input, cached, cacheWrite, output, reasoning, total,
+            elem.TryGetProperty("reasoning_output_tokens", out var count) &&
+            count.ValueKind == JsonValueKind.Number && count.TryGetInt64(out long n) && n >= 0);
         return true;
     }
 
@@ -899,6 +982,40 @@ public sealed class CodexCollector
         return false;
     }
 
+    private sealed record Turn(UsageEvent Event, UsageCounters Counters, UsageCounters? InitialTurn);
+    private sealed record MergedSession((string Path, FileStamp Stamp)[] Sources, CollectorIndexCache.CompactBucket[] Buckets);
+
+    private static CollectorIndexCache.CompactBucket[] MergeTurns(List<List<Turn>> parts)
+    {
+        var result = new List<UsageEvent>();
+        var seen = new HashSet<(DateTimeOffset, string, UsageCounters, int)>();
+        foreach (var part in parts.Where(p => p.Count > 0).OrderBy(p => p[0].Event.Timestamp))
+        {
+            // Keep repeated independent calls within a single file. Remove only copies in other files.
+            var occurrences = new Dictionary<(DateTimeOffset, string, UsageCounters), int>();
+            foreach (var turn in part)
+            {
+                var ev = turn.Event;
+                var key = (ev.Timestamp, ev.ModelName, turn.Counters);
+                int n = occurrences[key] = occurrences.GetValueOrDefault(key) + 1;
+                if (!seen.Add((ev.Timestamp, ev.ModelName, turn.Counters, n))) continue;
+                if (result.Count > 0 && turn.InitialTurn is { } last)
+                {
+                    ev = ev with
+                    {
+                        UncachedInputTokens = Math.Max(0, last.InputTokens - last.CachedInputTokens),
+                        CacheReadTokens = Math.Max(0, last.CachedInputTokens),
+                        CacheWriteTokens = Math.Max(0, last.CacheWriteInputTokens),
+                        OutputTokens = Math.Max(0, last.OutputTokens),
+                        ReasoningTokens = Math.Max(0, last.ReasoningOutputTokens)
+                    };
+                }
+                result.Add(ev);
+            }
+        }
+        return CollectorIndexCache.EventsToBuckets(result);
+    }
+
     private readonly record struct FileStamp(long Length, long LastWriteTicksUtc);
 
     private sealed class SessionParseState
@@ -908,6 +1025,16 @@ public sealed class CodexCollector
         public long LastContextTokens;
         public long ContextWindowTokens;
         public long LastActivityUnixMs;
+        public List<Turn>? Turns;
+        public bool Inherited;
+        public string Effort = string.Empty;
+        public List<CodexPassiveTurnSample> Samples = [];
+        public SessionParseState Copy()
+        {
+            var copy = (SessionParseState)MemberwiseClone();
+            copy.Samples = new(Samples);
+            return copy;
+        }
     }
 
     private sealed record CachedJsonlEntry(
@@ -916,9 +1043,8 @@ public sealed class CodexCollector
         CollectorIndexCache.CompactBucket[] Buckets,
         CollectorIndexCache.CachedSessionMeta? Session);
 
-    private sealed record CachedTailSamples(
-        FileStamp Stamp,
-        CodexPassiveTurnSample[] Samples);
+    private sealed record ReadCheckpoint(CachedJsonlEntry Entry, string? Boundary,
+        string Model, bool HasTotal, UsageCounters Total, SessionParseState State, int Limit, long BytesRead);
 
     /// <summary>
     /// 轻量提取最近活跃非空 Codex JSONL 文件中的逐轮遥测样本（按 FileStamp 缓存，未变化文件零磁盘 I/O）。
@@ -982,19 +1108,17 @@ public sealed class CodexCollector
                 inspectedKeys.Add(filePath);
 
                 CodexPassiveTurnSample[] parsed;
-                if (_tailSamplesCache.TryGetValue(filePath, out var cached) && cached.Stamp == stamp)
-                {
-                    parsed = cached.Samples;
-                }
-                else
+                int limit = Math.Max(1, maxSamplesPerFile);
+                _checkpoints.TryGetValue(filePath, out var cached);
+                if (cached is null || cached.Entry.Stamp != stamp || cached.Limit < limit)
                 {
                     readBuffer ??= new byte[ReadBufferSize];
                     lineBuffer ??= new byte[InitialLineBufferSize];
-
-                    parsed = ParseTailTurnSamples(filePath, stamp, readBuffer, ref lineBuffer, maxSamplesPerFile);
-                    _tailSamplesCache[filePath] = new CachedTailSamples(stamp, parsed);
+                    if (!TryParseJsonlFile(filePath, stamp, readBuffer, ref lineBuffer, out _, out var fresh,
+                        out _, cached, Math.Max(18, limit))) continue;
+                    _checkpoints[filePath] = cached = fresh;
                 }
-
+                parsed = TrimSamples(cached.State.Samples, limit);
                 if (parsed.Length > 0)
                 {
                     nonEmptyFilesCollected++;
@@ -1003,131 +1127,21 @@ public sealed class CodexCollector
             }
 
             // 清理超出扫描窗口的陈旧缓存条目，控制内存极小
-            foreach (string key in _tailSamplesCache.Keys)
+            foreach (string key in _checkpoints.Keys)
             {
                 if (!inspectedKeys.Contains(key))
                 {
-                    _tailSamplesCache.TryRemove(key, out _);
+                    _checkpoints.TryRemove(key, out _);
                 }
             }
         }
 
         result.Sort(static (a, b) => a.TimestampUnixMs.CompareTo(b.TimestampUnixMs));
-        return result;
+        return result.Distinct().ToArray();
     }
 
-    private static CodexPassiveTurnSample[] ParseTailTurnSamples(
-        string filePath,
-        FileStamp stamp,
-        byte[] readBuffer,
-        ref byte[] lineBuffer,
-        int maxSamples)
+    private static CodexPassiveTurnSample[] TrimSamples(List<CodexPassiveTurnSample> samples, int maxSamples)
     {
-        var fallbackTime = stamp.LastWriteTicksUtc > 0
-            ? new DateTimeOffset(stamp.LastWriteTicksUtc, TimeSpan.Zero).ToLocalTime()
-            : DateTimeOffset.Now;
-
-        string sessionId = ExtractSessionIdFromFileName(filePath);
-        string currentModel = DefaultModelName;
-        string currentEffort = string.Empty;
-        long currentContextWindow = 0;
-        bool hasPrevTotal = false;
-        UsageCounters prevTotal = default;
-        var samples = new List<CodexPassiveTurnSample>(Math.Max(8, maxSamples));
-
-        try
-        {
-            using var stream = new FileStream(
-                filePath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete,
-                bufferSize: ReadBufferSize);
-
-            int lineLen = 0;
-            bool skipRestOfLine = false;
-
-            while (true)
-            {
-                int bytesRead = stream.Read(readBuffer, 0, readBuffer.Length);
-                if (bytesRead <= 0)
-                {
-                    break;
-                }
-
-                int chunkStart = 0;
-                while (chunkStart < bytesRead)
-                {
-                    int nlOffset = readBuffer.AsSpan(chunkStart, bytesRead - chunkStart).IndexOf((byte)'\n');
-                    if (nlOffset >= 0)
-                    {
-                        int partLen = nlOffset;
-                        if (!skipRestOfLine && lineLen + partLen <= MaxRelevantLineBytes)
-                        {
-                            EnsureLineCapacity(ref lineBuffer, lineLen + partLen);
-                            Buffer.BlockCopy(readBuffer, chunkStart, lineBuffer, lineLen, partLen);
-                            lineLen += partLen;
-
-                            ProcessTailSampleLine(
-                                lineBuffer,
-                                lineLen,
-                                fallbackTime,
-                                ref sessionId,
-                                ref currentModel,
-                                ref currentEffort,
-                                ref currentContextWindow,
-                                ref hasPrevTotal,
-                                ref prevTotal,
-                                samples);
-                        }
-
-                        lineLen = 0;
-                        skipRestOfLine = false;
-                        chunkStart += nlOffset + 1;
-                    }
-                    else
-                    {
-                        int partLen = bytesRead - chunkStart;
-                        if (!skipRestOfLine)
-                        {
-                            if (lineLen + partLen > MaxRelevantLineBytes)
-                            {
-                                skipRestOfLine = true;
-                                lineLen = 0;
-                            }
-                            else
-                            {
-                                EnsureLineCapacity(ref lineBuffer, lineLen + partLen);
-                                Buffer.BlockCopy(readBuffer, chunkStart, lineBuffer, lineLen, partLen);
-                                lineLen += partLen;
-                            }
-                        }
-
-                        chunkStart = bytesRead;
-                    }
-                }
-            }
-
-            if (!skipRestOfLine && lineLen > 0)
-            {
-                ProcessTailSampleLine(
-                    lineBuffer,
-                    lineLen,
-                    fallbackTime,
-                    ref sessionId,
-                    ref currentModel,
-                    ref currentEffort,
-                    ref currentContextWindow,
-                    ref hasPrevTotal,
-                    ref prevTotal,
-                    samples);
-            }
-        }
-        catch
-        {
-            return Array.Empty<CodexPassiveTurnSample>();
-        }
-
         if (samples.Count == 0)
         {
             return Array.Empty<CodexPassiveTurnSample>();
@@ -1166,205 +1180,14 @@ public sealed class CodexCollector
         return trimmed.ToArray();
     }
 
-    private static void ProcessTailSampleLine(
-        byte[] lineBuffer,
-        int lineLen,
-        DateTimeOffset fallbackTime,
-        ref string sessionId,
-        ref string currentModel,
-        ref string currentEffort,
-        ref long currentContextWindow,
-        ref bool hasPrevTotal,
-        ref UsageCounters prevTotal,
-        List<CodexPassiveTurnSample> samples)
-    {
-        int offset = 0;
-        if (lineLen >= 3 && lineBuffer[0] == 0xEF && lineBuffer[1] == 0xBB && lineBuffer[2] == 0xBF)
-        {
-            offset = 3;
-            lineLen -= 3;
-        }
-
-        while (lineLen > 0 && lineBuffer[offset + lineLen - 1] == (byte)'\r')
-        {
-            lineLen--;
-        }
-
-        if (lineLen <= 0)
-        {
-            return;
-        }
-
-        ReadOnlySpan<byte> span = lineBuffer.AsSpan(offset, lineLen);
-        bool maybeSessionMeta = span.IndexOf(SessionMetaMarker) >= 0;
-        bool maybeTurnContext = span.IndexOf(TurnContextMarker) >= 0;
-        bool maybeTokenCount = span.IndexOf(TokenCountMarker) >= 0;
-        if (!maybeSessionMeta && !maybeTurnContext && !maybeTokenCount)
-        {
-            return;
-        }
-
-        JsonDocument doc;
-        try
-        {
-            doc = JsonDocument.Parse(new ReadOnlyMemory<byte>(lineBuffer, offset, lineLen));
-        }
-        catch (JsonException)
-        {
-            return;
-        }
-
-        using (doc)
-        {
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || !TryGetString(root, "type", out var rootType))
-            {
-                return;
-            }
-
-            if (string.Equals(rootType, "session_meta", StringComparison.Ordinal))
-            {
-                if (root.TryGetProperty("payload", out var meta) && meta.ValueKind == JsonValueKind.Object)
-                {
-                    if (TryGetString(meta, "id", out var id) && !string.IsNullOrWhiteSpace(id))
-                    {
-                        sessionId = id.Trim();
-                    }
-                    else if (TryGetString(meta, "session_id", out var sid) && !string.IsNullOrWhiteSpace(sid))
-                    {
-                        sessionId = sid.Trim();
-                    }
-
-                    long ctxWin = ReadInt64(meta, "context_window");
-                    if (ctxWin > 0)
-                    {
-                        currentContextWindow = ctxWin;
-                    }
-                }
-
-                return;
-            }
-
-            if (string.Equals(rootType, "turn_context", StringComparison.Ordinal))
-            {
-                if (root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object)
-                {
-                    if (TryGetString(payload, "model", out var model) && !string.IsNullOrWhiteSpace(model))
-                    {
-                        currentModel = model.Trim();
-                    }
-
-                    if (TryGetString(payload, "effort", out var eff) && !string.IsNullOrWhiteSpace(eff))
-                    {
-                        currentEffort = eff.Trim();
-                    }
-                    else if (TryGetString(payload, "reasoning_effort", out var reff) && !string.IsNullOrWhiteSpace(reff))
-                    {
-                        currentEffort = reff.Trim();
-                    }
-                    else if (payload.TryGetProperty("collaboration_mode", out var cm)
-                        && cm.ValueKind == JsonValueKind.Object
-                        && cm.TryGetProperty("settings", out var settings)
-                        && settings.ValueKind == JsonValueKind.Object
-                        && TryGetString(settings, "reasoning_effort", out var ceff)
-                        && !string.IsNullOrWhiteSpace(ceff))
-                    {
-                        currentEffort = ceff.Trim();
-                    }
-                }
-
-                return;
-            }
-
-            if (!string.Equals(rootType, "event_msg", StringComparison.Ordinal)
-                || !root.TryGetProperty("payload", out var evPayload)
-                || evPayload.ValueKind != JsonValueKind.Object
-                || !TryGetString(evPayload, "type", out var payloadType)
-                || !string.Equals(payloadType, "token_count", StringComparison.Ordinal)
-                || !evPayload.TryGetProperty("info", out var info)
-                || info.ValueKind != JsonValueKind.Object)
-            {
-                return;
-            }
-
-            long modelCtxWin = ReadInt64(info, "model_context_window");
-            if (modelCtxWin > 0)
-            {
-                currentContextWindow = modelCtxWin;
-            }
-
-            bool hasTotal = TryReadUsageCounters(info, "total_token_usage", out var totalUsage);
-            bool hasLast = TryReadUsageCounters(info, "last_token_usage", out var lastUsage);
-            if (!hasTotal && !hasLast)
-            {
-                return;
-            }
-
-            UsageCounters effective;
-            if (hasTotal)
-            {
-                if (hasPrevTotal && totalUsage.EqualsCounters(prevTotal))
-                {
-                    return;
-                }
-
-                bool isFirstOrReset = !hasPrevTotal
-                    || totalUsage.EffectiveTotal < prevTotal.EffectiveTotal
-                    || totalUsage.InputTokens < prevTotal.InputTokens
-                    || totalUsage.OutputTokens < prevTotal.OutputTokens;
-
-                if (isFirstOrReset)
-                {
-                    // 首条或 fork/resume 重置记录优先取单轮 last_token_usage，避免把历史累计总额计为单轮巨无霸样本
-                    effective = (hasLast && (lastUsage.InputTokens + lastUsage.OutputTokens > 0))
-                        ? lastUsage
-                        : totalUsage;
-                }
-                else
-                {
-                    effective = totalUsage.SubtractNonNegative(prevTotal);
-                }
-
-                prevTotal = totalUsage;
-                hasPrevTotal = true;
-            }
-            else
-            {
-                effective = lastUsage;
-            }
-
-            if (effective.InputTokens + effective.OutputTokens <= 0)
-            {
-                return;
-            }
-
-            var ts = fallbackTime;
-            if (TryGetString(root, "timestamp", out var tsText)
-                && DateTimeOffset.TryParse(tsText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedTs))
-            {
-                ts = parsedTs.ToLocalTime();
-            }
-
-            samples.Add(new CodexPassiveTurnSample(
-                TimestampUnixMs: ts.ToUnixTimeMilliseconds(),
-                SessionId: sessionId,
-                ModelName: currentModel,
-                Effort: currentEffort,
-                ContextWindowTokens: currentContextWindow,
-                InputTokens: Math.Max(0, effective.InputTokens),
-                CacheReadTokens: Math.Max(0, effective.CachedInputTokens),
-                OutputTokens: Math.Max(0, effective.OutputTokens),
-                ReasoningTokens: Math.Max(0, effective.ReasoningOutputTokens)));
-        }
-    }
-
     private readonly record struct UsageCounters(
         long InputTokens,
         long CachedInputTokens,
         long CacheWriteInputTokens,
         long OutputTokens,
         long ReasoningOutputTokens,
-        long TotalTokens)
+        long TotalTokens,
+        bool ReasoningReported)
     {
         public long EffectiveTotal => TotalTokens > 0
             ? TotalTokens
@@ -1383,6 +1206,7 @@ public sealed class CodexCollector
             CacheWriteInputTokens: Math.Max(0, CacheWriteInputTokens - prev.CacheWriteInputTokens),
             OutputTokens: Math.Max(0, OutputTokens - prev.OutputTokens),
             ReasoningOutputTokens: Math.Max(0, ReasoningOutputTokens - prev.ReasoningOutputTokens),
-            TotalTokens: Math.Max(0, EffectiveTotal - prev.EffectiveTotal));
+            TotalTokens: Math.Max(0, EffectiveTotal - prev.EffectiveTotal),
+            ReasoningReported: ReasoningReported && prev.ReasoningReported);
     }
 }

@@ -942,7 +942,7 @@ public sealed class OverviewChartsRow : Panel
 
     private sealed class SourceQuotaCard : Control
     {
-        private const int PromptCacheTtlSeconds = 300; // 5 分钟常见 Prompt Cache 有效期
+        private int PromptCacheTtlSeconds => _snapshot?.CacheTtlSeconds ?? 300;
 
         private readonly ThemedToolTip _toolTip;
         private readonly System.Windows.Forms.Timer _ttlTimer;
@@ -1182,8 +1182,8 @@ public sealed class OverviewChartsRow : Panel
             string pctText = rawWinPct > 0.0 && rawWinPct < 0.01 ? "<1%" : $"{rawWinPct * 100.0:0.0}%";
             string winRight = win5h > 0
                 ? $"{TokenAggregatorService.FormatTokens(win5h, _unitMode)} · 占{scopeTag} {pctText}"
-                : "近 5h 无消耗";
-            PaintProgressItem(g, padX, curY, barAreaW, "近 5 小时窗口消耗", winRight, winRatio, DarkPalette.ToolCodex, DarkPalette.CyanAccent, dpi);
+                : "范围内无消耗";
+            PaintProgressItem(g, padX, curY, barAreaW, "近 5 个整点时段", winRight, winRatio, DarkPalette.ToolCodex, DarkPalette.CyanAccent, dpi);
             curY += blockStep;
 
             // 2) 基于真实最后活跃时间的 Prompt Cache 5 分钟有效倒计时
@@ -1192,19 +1192,13 @@ public sealed class OverviewChartsRow : Panel
             float ttlRatio = remainSec / (float)PromptCacheTtlSeconds;
             string ttlRight = remainSec > 0
                 ? $"{remainSec / 60:D2}:{remainSec % 60:D2}"
-                : (a?.LastActivityAt is not null ? "已冷 · 待预热" : "暂无活跃");
-            PaintProgressItem(g, padX, curY, barAreaW, "Prompt Cache 有效倒计时", ttlRight, ttlRatio, DarkPalette.CyanAccent, DarkPalette.ToolAntigravity, dpi,
+                : (a?.LastActivityAt is not null ? "预计已过期" : "暂无活跃");
+            PaintProgressItem(g, padX, curY, barAreaW, "预计缓存剩余时间", ttlRight, ttlRatio, DarkPalette.CyanAccent, DarkPalette.ToolAntigravity, dpi,
                 rightColorOverride: remainSec > 0 ? DarkPalette.CyanAccent : DarkPalette.TextMuted);
             curY += blockStep;
 
             // 3) 预算进度（根据时间范围自动映射预算上限）
-            double rangeBudget = _snapshot?.Range switch
-            {
-                TimeRangePreset.Today => _dailyBudgetUsd,
-                TimeRangePreset.Last7Days => _dailyBudgetUsd * 7.0,
-                TimeRangePreset.Last30Days => _dailyBudgetUsd * 30.0,
-                _ => _dailyBudgetUsd * Math.Max(1, a?.DailyHistory.Count ?? 30)
-            };
+            double rangeBudget = _dailyBudgetUsd * (_snapshot?.BudgetDays ?? 1);
             double estCost = _snapshot?.EstimatedCostUsd ?? 0.0;
             double rawBudgetPct = rangeBudget > 0 ? estCost / rangeBudget : 0.0;
             bool overBudget = rawBudgetPct > 1.0;
@@ -1225,7 +1219,7 @@ public sealed class OverviewChartsRow : Panel
                 rightColorOverride: overBudget ? DarkPalette.DangerRed : (DarkPalette.Current.IsLight ? DarkPalette.AccentThink : DarkPalette.PillActiveText));
         }
 
-        private static int ComputeCacheTtlRemainingSeconds(DateTimeOffset? lastActivityAt)
+        private int ComputeCacheTtlRemainingSeconds(DateTimeOffset? lastActivityAt)
         {
             if (!lastActivityAt.HasValue)
             {

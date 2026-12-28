@@ -1,0 +1,14 @@
+{
+  "CodexHome": null,
+  "ClaudeHome": null,
+  "AntigravityHome": null,
+  "DshLedger": null,
+  "MagpieLog": null,
+  "Prices": {
+    "example-model": { "Input": 1.0, "Read": 0.15, "Write": 1.25, "Output": 4.0 }
+  },
+  "DefaultCacheSeconds": 300,
+  "CacheSeconds": { "example-model": 600 },
+  "HudMetric": "Tokens",
+  "BudgetAlerts": false
+}

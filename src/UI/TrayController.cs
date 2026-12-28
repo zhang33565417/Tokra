@@ -207,6 +207,16 @@ public sealed class TrayController : IDisposable
         SyncMenuState(initialState);
     }
 
+    public void Notify(string title, string message, bool warning = false)
+    {
+        try
+        {
+            _notifyIcon.ShowBalloonTip(5000, title, message.Length <= 240 ? message : message[..237] + "...",
+                warning ? ToolTipIcon.Warning : ToolTipIcon.Info);
+        }
+        catch (InvalidOperationException) { /* Explorer may be restarting. */ }
+    }
+
     public void UpdateSummary(TokenSnapshot todaySnapshot, TokenUnitMode unitMode = TokenUnitMode.Chinese, bool clickThrough = false)
     {
         if (_disposed)

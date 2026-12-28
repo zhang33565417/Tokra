@@ -56,7 +56,8 @@ public sealed class CodexRouteProbeService
         long OutputTokens,
         long ReasoningTokens,
         bool SawReasoningItem,
-        string? ErrorMessage);
+        string? ErrorMessage,
+        bool ReasoningReported = true);
 
     /// <summary>
     /// 锁定个人满血基线：
@@ -127,6 +128,10 @@ public sealed class CodexRouteProbeService
         {
             realWindow = _healthStore.GetBaselineContextWindow(normModel);
         }
+
+        if (passive is not null && !string.IsNullOrWhiteSpace(passive.LatestObservedEffort) &&
+            !string.Equals(passive.LatestObservedEffort, effectiveEffort, StringComparison.OrdinalIgnoreCase))
+            passive = null;
 
         long refProbeReasoning = useProbe ? matchedProbe!.ReasoningTokens : 0;
         long refElapsed = useProbe ? matchedProbe!.ElapsedMs : 0;
@@ -426,7 +431,7 @@ public sealed class CodexRouteProbeService
         long inputTokens = 0;
         long cachedInputTokens = 0;
         long outputTokens = 0;
-        long reasoningTokens = 0;
+        long reasoningTokens = -1;
         bool sawReasoningItem = false;
         string? errorMessage = null;
 
@@ -580,7 +585,8 @@ public sealed class CodexRouteProbeService
             OutputTokens: Math.Max(0, outputTokens),
             ReasoningTokens: Math.Max(0, reasoningTokens),
             SawReasoningItem: sawReasoningItem,
-            ErrorMessage: errorMessage);
+            ErrorMessage: errorMessage,
+            ReasoningReported: reasoningTokens >= 0);
     }
 
     /// <summary>
@@ -617,13 +623,13 @@ public sealed class CodexRouteProbeService
             && telemetry.ObservedContextWindow > 0
             && telemetry.ObservedContextWindow < baselineContextWindow * 0.70;
 
-        bool usedBaseline = exactEffortBaseline is { ReferenceProbeReasoningTokens: >= 12 };
+        bool usedBaseline = telemetry.ReasoningReported && exactEffortBaseline is { ReferenceProbeReasoningTokens: >= 12 };
         double? ratioVsBaseline = usedBaseline && telemetry.ReasoningTokens > 0
             ? (double)telemetry.ReasoningTokens / exactEffortBaseline!.ReferenceProbeReasoningTokens
             : (usedBaseline ? 0.0 : null);
 
         // 非 none 档位且产出有效回复时，检测是否彻底丢失思考链（不依赖必须先手动锁过基线！）
-        bool confirmedZeroReasoning = !explicitNoReasoning
+        bool confirmedZeroReasoning = telemetry.ReasoningReported && !explicitNoReasoning
             && telemetry.ReasoningTokens == 0
             && !telemetry.SawReasoningItem
             && (usedBaseline || telemetry.OutputTokens > 0);
@@ -654,8 +660,14 @@ public sealed class CodexRouteProbeService
         else if (passed <= 1)
         {
             verdict = CodexHealthLevel.Degraded;
-            headline = $"疑似降智/换模型 · 微探针仅 {passed}/3 通过";
+            headline = $"本次测试仅 {passed}/3 通过，建议复测";
             detailParts.Add($"3 项微逻辑探针仅答对 {passed} 项");
+        }
+        else if (!explicitNoReasoning && !telemetry.ReasoningReported && passed == 3)
+        {
+            verdict = CodexHealthLevel.Unknown;
+            headline = "数据不足 · 3/3 通过，未报告推理用量";
+            detailParts.Add("未提供推理 Token 数，无法比较推理水平");
         }
         else if (confirmedZeroReasoning)
         {
@@ -665,7 +677,7 @@ public sealed class CodexRouteProbeService
                 headline = usedBaseline
                     ? $"路由异常 · 思考归零（满血基线 {exactEffortBaseline!.ReferenceProbeReasoningTokens} tok）"
                     : $"路由异常 · {configuredEffort} 档思考归零";
-                detailParts.Add("配置了推理档位但未产出任何思考链，疑似被切至非推理轻量模型");
+                detailParts.Add("本次明确报告推理用量为零，请在同一档位复测，单次结果无法证明模型发生切换");
             }
             else
             {
@@ -692,7 +704,7 @@ public sealed class CodexRouteProbeService
             string thinkSnippet = telemetry.ReasoningTokens > 0
                 ? $"思考 {telemetry.ReasoningTokens} tok"
                 : (telemetry.SawReasoningItem ? "思考链已触发" : $"输出 {telemetry.OutputTokens} tok");
-            headline = $"状态满血 · 3/3 通过 · {thinkSnippet}";
+            headline = $"本次正常 · 3/3 通过 · {thinkSnippet}";
             if (usedBaseline && ratioVsBaseline.HasValue)
             {
                 detailParts.Add($"思考水位达基线 {ratioVsBaseline.Value * 100.0:0}%");
@@ -740,7 +752,8 @@ public sealed class CodexRouteProbeService
             Cases: cases,
             RawReplyPreview: preview,
             UsedBaselineComparison: usedBaseline,
-            ReasoningRatioVsBaseline: ratioVsBaseline);
+            ReasoningRatioVsBaseline: ratioVsBaseline,
+            ReasoningReported: telemetry.ReasoningReported);
     }
 
     /// <summary>
@@ -910,6 +923,7 @@ public sealed class CodexRouteProbeService
             StandardErrorEncoding = Encoding.UTF8
         };
 
+        psi.Environment["CODEX_HOME"] = _configInspector.CodexHomeDir;
         psi.ArgumentList.Add("exec");
         psi.ArgumentList.Add("--ephemeral");
         psi.ArgumentList.Add("--json");
@@ -1374,21 +1388,20 @@ public sealed class CodexRouteProbeService
         }
 
         long outTok = ReadInt64(usageObj, "output_tokens");
-        long reasTok = ReadInt64(usageObj, "reasoning_output_tokens");
-        if (reasTok <= 0) reasTok = ReadInt64(usageObj, "reasoning_tokens");
-        if (reasTok <= 0 && usageObj.TryGetProperty("output_tokens_details", out var outDetails) && outDetails.ValueKind == JsonValueKind.Object)
+        static long Count(JsonElement obj, string key) =>
+            obj.TryGetProperty(key, out var n) && n.ValueKind == JsonValueKind.Number &&
+            n.TryGetInt64(out long value) && value >= 0 ? value : -1;
+        long reasTok = Math.Max(Count(usageObj, "reasoning_output_tokens"), Count(usageObj, "reasoning_tokens"));
+        foreach (string key in new[] { "output_tokens_details", "completion_tokens_details" })
         {
-            reasTok = ReadInt64(outDetails, "reasoning_tokens");
-        }
-        if (reasTok <= 0 && usageObj.TryGetProperty("completion_tokens_details", out var compDetails) && compDetails.ValueKind == JsonValueKind.Object)
-        {
-            reasTok = ReadInt64(compDetails, "reasoning_tokens");
+            if (usageObj.TryGetProperty(key, out var details) && details.ValueKind == JsonValueKind.Object)
+                reasTok = Math.Max(reasTok, Count(details, "reasoning_tokens"));
         }
 
         if (inTok > 0) inputTokens = inTok;
         if (cacheTok > 0) cachedInputTokens = cacheTok;
         if (outTok > 0) outputTokens = outTok;
-        if (reasTok > 0) reasoningTokens = reasTok;
+        if (reasTok >= 0) reasoningTokens = reasTok;
     }
 
     private static string ExtractTextFromElement(JsonElement obj)

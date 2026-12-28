@@ -34,7 +34,8 @@ public sealed class FloatingCapsuleForm : Form
 
     private const int DragThresholdPx = 5;
     private const float SnapDistanceLogicalPx = 16f;
-    private const double PromptCacheTtlSeconds = 300.0; // 5 分钟主流 Prompt Cache 窗口
+    public HudMetric Metric { get; set; }
+    private double PromptCacheTtlSeconds => _todaySnapshot?.CacheTtlSeconds ?? 300;
 
     private const int HoverExpandDelayMs = 250;
     private const int HoverLeaveDelayMs = 180;
@@ -1971,7 +1972,13 @@ public sealed class FloatingCapsuleForm : Form
         // 3. 左侧：今日总消耗（自适应字号防截断 + 增量高光脉冲）
         float textLeft = dotCenterX + dotD * 0.5f + DarkPalette.Sf(7f, dpi);
         float textMaxW = Math.Max(DarkPalette.Sf(44f, dpi), sepX - DarkPalette.Sf(6f, dpi) - textLeft);
-        string heroText = snap is null ? "--" : TokenAggregatorService.FormatTokens(showTokens, _unitMode);
+        string heroText = snap is null ? "--" : Metric switch
+        {
+            HudMetric.Cost => ModelPricingService.FormatUsd(snap.EstimatedCostUsd),
+            HudMetric.Output => "出 " + TokenAggregatorService.FormatTokens(snap.OutputTokens, _unitMode),
+            HudMetric.Rate => TokenAggregatorService.FormatTokens((long)(snap.Analytics?.RecentBurnRatePerMin ?? 0), _unitMode) + "/m",
+            _ => TokenAggregatorService.FormatTokens(showTokens, _unitMode)
+        };
         bool heroCjk = ContainsCjk(heroText);
         float heroPx = heroCjk ? 12.6f : 13.0f;
 
@@ -2109,7 +2116,7 @@ public sealed class FloatingCapsuleForm : Form
         using (var mutBrush = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.TextMuted, alpha255)))
         {
             g.DrawString("等效费用", lblFont, mutBrush, new RectangleF(padX, row2Y, contentW * 0.45f, lblH), sfL);
-            g.DrawString("缓存节省 · TTL", lblFont, mutBrush, new RectangleF(padX + contentW * 0.42f, row2Y, contentW * 0.58f, lblH), sfR);
+            g.DrawString("缓存节省 · 预计 TTL", lblFont, mutBrush, new RectangleF(padX + contentW * 0.42f, row2Y, contentW * 0.58f, lblH), sfR);
         }
 
         string costText = ModelPricingService.FormatUsd(estCostUsd);

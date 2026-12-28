@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/Tokra.png" width="92" alt="Tokra Logo" />
   <h1>Tokra</h1>
-  <p><strong>轻量、零依赖、100% 本地只读的 Windows AI 编程工具 Token 消耗与 Prompt Cache 实时统计面板</strong></p>
+  <p><strong>轻量、零依赖、本地统计的 Windows AI 编程工具 Token 消耗与 Prompt Cache 实时统计面板</strong></p>
   <p>
     <img src="https://img.shields.io/badge/.NET-8.0%20WinForms-512BD4?style=flat-square&logo=dotnet" alt=".NET 8.0 WinForms" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows" alt="Windows x64" />
@@ -22,7 +22,7 @@
 - 不知道 **Prompt Cache 命中率** 与缓存复用到底帮你省了多少等效 API 费用；
 - 想要一个常驻桌面的迷你浮窗随手扫一眼，又不希望后台多一个吃掉几百 MB 内存的 Electron 应用。
 
-**Tokra** 基于原生 `.NET 8.0 WinForms` 与 GDI+ 全自绘构建，零第三方 NuGet 依赖，默认框架依赖单文件仅约 **1.5 MB**，直接以只读方式解析本机数据，零网络请求、零云端遥测，兼顾极低常驻内存与精致视觉体验。
+**Tokra** 基于原生 `.NET 8.0 WinForms` 与 GDI+ 全自绘构建，零第三方 NuGet 依赖，默认框架依赖单文件约 **1.9 MB**。日常统计只读本机日志，手动模型体检会调用 Codex CLI 联网，可能消耗额度。
 
 ---
 
@@ -37,14 +37,16 @@
   <img src="docs/screenshots/hud-capsule-showcase.png" alt="桌面三态悬浮窗多皮肤预览" width="100%" />
 </p>
 
-### 2. 四大主视图分析看板
+### 2. 五个主视图
 - **总览（Overview）**：
   - 4 张响应式 Bento KPI 卡片（宽屏 4 列 / 窄屏自动折行 2×2）：总消耗与趋势微图、缓存命中率径向环与复用倍数、总输出与深度思考占比、等效 API 账单与缓存节省金额。
-  - 24 小时 / 周期趋势监控（支持 **按小时折线面积图** 与 **按来源三色堆叠柱状图** 一键切换）+ 来源占比环形图与日预算 / 近 5 小时窗口进度。
+  - 24 小时 / 周期趋势监控（支持 **按小时折线面积图** 与 **按来源四色堆叠柱状图** 一键切换）+ 来源占比环形图与日预算 / 近 5 小时窗口进度。
   - 7 列可搜索、可排序的模型消耗明细表，点击任意行瞬时展开 **4 段 Token 构成解剖抽屉**（缓存命中 / 新输入 / 深度思考 / 常规输出 + 单次均值与性价比）。
 - **热力图（Heatmap）**：52 周 AI 算力贡献矩阵（可切换总 Token / 缓存命中率 / 调用次数）、24 小时编码高峰分布以及个人算力纪录卡（最长连续编码天数、单日最高峰值、最省钱主力模型）。
 - **项目与会话（Projects & Sessions）**：跨工具自动归并本地工作区目录的算力归因卡片（点击卡片即可联动筛选下方会话），实时展示活跃与近期 Agent 会话的单轮上下文窗口占用与 **上下文膨胀预警**。
 - **算力战绩卡（Share Card）**：内置 **赛博霓虹 / 极简黑金 / 晨纸清新** 三套海报风格，支持鼠标悬停 **3D 透视倾角 + 全息扫光** 交互预览，支持一键复制文本战绩摘要或导出 2 倍高清 PNG 海报。
+
+- **模型体检**：本地分析近期 Codex 日志，支持手动检测、历史回看和个人基线。未报告的推理量按数据不足处理，默认窗口不会作为日志实测值锁定。
 
 ### 3. 五套深浅主题 & 双单位实时联动
 - 内置 5 套精细调校的主题皮肤：**曜石赛博（默认暗夜）**、**极客终端（HUD 网格）**、**晨纸（极简浅白）**、**青雾（松石柔暗）**、**暖沙（燕麦暖浅）**，切换时主窗口、悬浮窗、托盘菜单与自绘 Tooltip 实时同步换色。
@@ -52,7 +54,7 @@
 
 ### 4. 极低内存与秒级增量刷新
 - **实时文件监听**：通过 `FileSystemWatcher` + `1.2s` 防抖自动感知 Antigravity / Codex / Claude Code / dsh / Magpie 日志写入并触发增量刷新。
-- **毫秒级热启动**：采用固定 64 KB 字节流扫描与 BLOB 缓冲复用，并将按文件预聚合的日桶与会话元数据索引持久化至 `%LOCALAPPDATA%\Tokra\collector-index-v4.json`，避免重复全量扫描历史大文件。
+- **增量读取**：采用固定 64 KB 字节流扫描与 BLOB 缓冲复用，并将按文件预聚合的日桶与会话元数据索引持久化至 `%LOCALAPPDATA%\Tokra\collector-index-v5.json`，避免重复全量扫描历史大文件。
 - **克制内存占用**：详情看板按需懒加载、关闭即销毁并温和修剪冷页工作集；配合 Workstation GC 与 `RetainVMGarbageCollection=false`，长期驻留系统托盘依然轻盈。
 
 ---
@@ -65,7 +67,7 @@
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/overview-terminal-stacked.png" alt="极客终端主题与按来源堆叠柱图" /><br />
-      <sub><strong>极客终端 · HUD 网格</strong>（按来源三色堆叠柱状图）</sub>
+      <sub><strong>极客终端 · HUD 网格</strong>（按来源四色堆叠柱状图）</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/overview-paper.png" alt="晨纸 Pro 极简浅白主题" /><br />
@@ -115,9 +117,16 @@ Tokra 全程以 **100% 本地只读** 方式采集各工具落盘记录，并针
 - **总输入（Total Input）**：`UncachedInput + CacheRead + CacheWrite`
 - **总消耗（Total Tokens）**：`TotalInput + Output`（`Reasoning` 属于输出中的思考推理部分，展示占比但不重复叠加至总消耗）
 - **Prompt Cache 命中率（Cache Hit Rate）**：`CacheRead / TotalInput`（当 `TotalInput == 0` 时安全返回 `0%`）
-- **等效 API 费用与缓存节省**：由本地静态公开费率表 [`ModelPricingService.cs`](src/Services/ModelPricingService.cs) 纯离线估算，支持主流 Claude / Gemini / OpenAI / DeepSeek / 智谱 GLM / Kimi / MiniMax / 通义千问 Qwen / 蚂蚁百灵 Ling / 豆包等国产模型及免费档位识别（标注 `-free` / `:free` 时费用计为 `$0.00`）。
+- **等效 API 费用与缓存节省**：由本地静态公开费率表 [`ModelPricingService.cs`](src/Services/ModelPricingService.cs) 纯离线估算，支持主流 Claude / Gemini / OpenAI / DeepSeek / 智谱 GLM / Kimi / MiniMax / 通义千问 Qwen / 蚂蚁百灵 Ling / 豆包等国产模型及免费档位识别。dsh 的 `deepseek-v4.1-flash-free` 沿用旧规则，归并到标准模型计算等效费用，实际付费以服务商为准。
 
 ---
+
+## 报表与偏好设置
+
+- [命令行报表与配置说明](docs/报表与配置.md) 提供自定义日期、昨日和上周对比、项目趋势、体检历史、CSV 和 Excel 导出、预算提醒、费率和日志路径设置。
+- [界面开发交接](docs/Gemini-UI开发交接.md) 说明待接入的桌面控件和验收方式。
+- 历史预算按最早记录至今天的自然日数计算。近五个时段为当前小时与前四个小时，并受日期筛选限制。缓存剩余时间基于最近活动估算。
+- 同一 Codex 会话的多个文件会按时间、模型、用量记录去重。明确的分支、恢复或计数重置优先使用单轮值，普通首条累计保留原口径。首次启动将生成 v5 索引，原 v4 文件保留。
 
 ## 快速开始与构建
 
@@ -179,9 +188,9 @@ Tokra/
 │   ├── Collectors/           # Antigravity / Codex / dsh + Magpie 本地只读采集器
 │   ├── Data/                 # 原生 winsqlite3 P/Invoke 与零依赖 Protobuf Wire 解析器
 │   ├── Models/               # 统计快照、会话归因、主题与配置模型
-│   ├── Services/             # 聚合引擎、v3 增量索引缓存、费率估算、文件监听与内存修剪
+│   ├── Services/             # 聚合引擎、v5 增量索引缓存、费率估算、文件监听与内存修剪
 │   ├── Theme/                # 5 套深浅皮肤色板、高 DPI 缩放与绘制工具
-│   └── UI/                   # 悬浮窗、托盘、主看板、4 大视图与 Win32 桌面守护
+│   └── UI/                   # 悬浮窗、托盘、主看板、5 大视图与 Win32 桌面守护
 ├── tests/                    # 零第三方依赖单元测试套件
 ├── build.ps1                 # 一键构建、测试、冒烟验证与原子发布脚本
 └── Tokra.csproj     # .NET 8 WinForms 工程配置
@@ -191,6 +200,6 @@ Tokra/
 
 ## 隐私与安全声明
 
-- **100% 本地只读**：仅读取本机磁盘上的历史对话与用量日志文件；SQLite 全程只读打开并启用 `query_only=ON`，绝不锁定、修改或删除任何 AI 工具的运行数据。
-- **零网络请求与零遥测**：不包含任何联网上报、埋点统计或在线更新检测逻辑，所有聚合与费用估算均在本地内存完成。
-- **透明的本地落盘**：仅在 `%LOCALAPPDATA%\Tokra\` 下保存用户偏好（`settings.json`）与预聚合缓存（`collector-index-v4.json`）；开机自启仅在用户手动勾选时写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。
+- **本地统计**只读日志和 SQLite 数据库。日常采集、缓存分析、报表和费用估算均在本机进行。
+- **手动体检及复测**会通过本机 Codex CLI 向配置的服务发送测试题，可能消耗额度。不会自动发起复测。检测表现无法单独证明模型身份。
+- **本地存储**位于 %LOCALAPPDATA%\Tokra，包括 settings.json、可选的 analysis.json、collector-index-v5.json、codex-health-state.json。索引和历史可能包含项目路径、会话标题、探测结果等。导出前请检查隐私信息。开机自启沿用当前用户注册表设置。
