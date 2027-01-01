@@ -135,6 +135,10 @@ Tokra 全程以 **100% 本地只读** 方式采集各工具落盘记录，并针
 - **运行成品**：直接运行 [`dist/Tokra.exe`](dist/Tokra.exe) 需本机已安装 [.NET 8 Windows Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)（或使用 `-SelfContained` 构建无依赖自包含版）
 - **从源码构建**：需要 [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
 
+Tokra 每次启动时会在后台检查 [GitHub Releases](https://github.com/zhang33565417/Tokra/releases)。有更新时，可从弹窗打开发布页下载。版本检查只请求发布信息，离线时仍可正常使用。
+
+发布新版时，先更新 `Tokra.csproj` 里的 `<Version>`，例如 `1.1.0`。构建后，用对应的 `v1.1.0` 标签发布正式 Release，标记为 Latest，并上传 `Tokra.exe`。
+
 ### 一键发布构建（含单元测试与冒烟验证）
 
 在项目根目录打开 PowerShell 执行：

@@ -461,12 +461,12 @@ public sealed class ThemedToolTip : IDisposable
             float maxContentW = DarkPalette.Sf(maxWidthLogical, dpi) - padX * 2f;
             float minCardW = DarkPalette.Sf(54f, dpi);
 
-            using var headerFont = DarkPalette.CreateUiPixelFont(11.0f, dpi, FontStyle.Bold);
-            using var bodyFont = DarkPalette.CreateUiPixelFont(10.3f, dpi, FontStyle.Regular);
-            using var boldBodyFont = DarkPalette.CreateUiPixelFont(10.3f, dpi, FontStyle.Bold);
-            using var monoValFont = DarkPalette.CreateMonoPixelFont(10.2f, dpi, FontStyle.Regular);
-            using var kbdFont = DarkPalette.CreateMonoPixelFont(9.2f, dpi, FontStyle.Bold);
-            using var hintFont = DarkPalette.CreateUiPixelFont(9.5f, dpi, FontStyle.Regular);
+            using var headerFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
+            using var bodyFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular);
+            using var boldBodyFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
+            using var monoValFont = DarkPalette.CreateMonoPixelFont(12f, dpi, FontStyle.Regular);
+            using var kbdFont = DarkPalette.CreateMonoPixelFont(11.5f, dpi, FontStyle.Bold);
+            using var hintFont = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Regular);
             using var sfMeasure = new StringFormat(StringFormat.GenericTypographic)
             {
                 FormatFlags = StringFormatFlags.NoWrap

@@ -88,7 +88,7 @@ public sealed class TrayController : IDisposable
         };
         _toggleDashboardItem.Click += (_, _) => ToggleDashboardRequested?.Invoke();
 
-        _toggleCapsuleItem = new ToolStripMenuItem("隐藏悬浮窗")
+        _toggleCapsuleItem = new ToolStripMenuItem("显示悬浮窗")
         {
             CheckOnClick = false
         };
@@ -269,7 +269,6 @@ public sealed class TrayController : IDisposable
 
         _toggleDashboardItem.Text = state.DashboardVisible ? "隐藏主统计窗口" : "打开主统计窗口";
         _toggleCapsuleItem.Checked = state.CapsuleVisible;
-        _toggleCapsuleItem.Text = state.CapsuleVisible ? "隐藏悬浮窗" : "显示悬浮窗";
         _pinToDesktopItem.Checked = state.PinMode == HudPinMode.PinToDesktop;
         _alwaysOnTopItem.Checked = state.PinMode == HudPinMode.AlwaysOnTop;
         _edgeAutoHideItem.Checked = state.EdgeAutoHide;

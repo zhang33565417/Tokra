@@ -12,6 +12,18 @@ using Tokra.UI.Views;
 
 namespace Tokra.UI;
 
+/// <summary>
+/// 偏好设置目标分区标识（二期联调时与 SettingsDialog 的 SettingsSection 枚举一一映射，避免并发分支重名冲突）。
+/// </summary>
+public static class SettingsSectionKeys
+{
+    public const string DataSources = "DataSources";
+    public const string Pricing = "Pricing";
+    public const string BudgetAndCache = "BudgetAndCache";
+    public const string FloatingHud = "FloatingHud";
+    public const string About = "About";
+}
+
 public sealed class DetailDashboardForm : Form
 {
     private const float DefaultLogicalWidth = 1200f;
@@ -21,10 +33,14 @@ public sealed class DetailDashboardForm : Form
 
     private readonly Icon _appIcon;
     private readonly ThemedToolTip _toolTip;
+    private readonly FloatingToastPopup _shellToast;
     private readonly WheelScrollFilter _wheelFilter;
 
-    // 无边框主壳：双行顶栏 + 极光/点阵画布内容区
+    // 商业级无边框主壳：左侧自适应导航栏 + 右侧单行语境顶栏 + 顶部常驻状态横幅 + 极光/点阵主画布
+    private readonly AppSidebarNav _sidebarNav;
+    private readonly Panel _contentShell;
     private readonly AppHeaderBar _headerBar;
+    private readonly StatusBannerBar _statusBanner;
     private readonly AppCanvasPanel _canvasHost;
     private readonly Panel _viewHost;
 
@@ -36,15 +52,27 @@ public sealed class DetailDashboardForm : Form
     private readonly ModelHealthPageView _modelHealthView;
 
     private TokenSnapshot? _currentSnapshot;
-    private TimeRangePreset _selectedRange;
+    private PeriodComparison? _currentComparison;
+    private Func<string, IReadOnlyList<ProjectDay>>? _projectTrendProvider;
+    private DateRangeSelection _dateSelection;
+    private DateOnly? _currentFrom;
+    private DateOnly? _currentTo;
     private TokenUnitMode _unitMode;
     private double _dailyBudgetUsd = 30.0;
     private DashboardTab _activeTab = DashboardTab.Overview;
     private ToolSource? _selectedToolFilter;
     private bool _isRefreshing;
+    private string? _activeRefreshIssue;
+    private bool _activeRefreshFatal;
+    private string? _settingsConfigWarning;
+    private string? _lastBannerKey;
     private bool _allowClose;
     private bool _suppressEvents;
 
+    // 统一筛选选择事件（日期或工具变化均通过此事件同步，携带最新成对筛选状态）
+    public event Action<DateRangeSelection, ToolSource?>? FilterSelectionChanged;
+
+    // 保留旧事件签名便于渐进兼容
     public event Action<TimeRangePreset>? RangeChanged;
     public event Action<ToolSource?>? ToolFilterChanged;
     public event Action<TokenUnitMode>? UnitModeChanged;
@@ -52,7 +80,15 @@ public sealed class DetailDashboardForm : Form
     public event Action<double>? DailyBudgetChanged;
     public event Action? ToggleCapsuleRequested;
     public event Action? RefreshRequested;
+    public event Action? RescanRequested;
     public event Action? CloseRequested;
+
+    // 壳层设置 / 诊断 / 导出钩子（第二阶段联调直接挂载 SettingsDialog 与 ExportDialog）
+    public event Action<string?>? OpenSettingsRequested;
+    public event Action? DiagnosticsRequested;
+    public event Action? ExportRequested;
+
+    // Codex / GPT 模型体检工作台事件
     public event Action<string, string>? CodexProbeRequested;
     public event Action? CodexProbeCancelRequested;
     public event Action<string, string>? CodexSetBaselineRequested;
@@ -60,10 +96,22 @@ public sealed class DetailDashboardForm : Form
     public event Action? CodexClearProbeHistoryRequested;
     public event Action? CodexRefreshCatalogRequested;
 
-    public TimeRangePreset SelectedRange => _selectedRange;
+    // 统一日期与筛选公开属性（供 Program 与第二阶段 Views 联调读取）
+    public TimeRangePreset SelectedRange => _dateSelection.ToTimeRangePreset();
+    public DateRangeSelection SelectedDateRange => _dateSelection;
+    public DateOnly? CurrentFrom => _currentFrom;
+    public DateOnly? CurrentTo => _currentTo;
+    public string CurrentRangeDisplayLabel => _dateSelection.GetDisplayLabel(DateOnly.FromDateTime(DateTime.Today));
     public ToolSource? SelectedToolFilter => _selectedToolFilter;
     public TokenUnitMode UnitMode => _unitMode;
     public DashboardTab ActiveTab => _activeTab;
+    public PeriodComparison? CurrentComparison => _currentComparison;
+    public Func<string, IReadOnlyList<ProjectDay>>? ProjectTrendProvider => _projectTrendProvider;
+
+    // 壳层子组件只读访问器（供回归验证与联调检查）
+    public AppSidebarNav SidebarNav => _sidebarNav;
+    public AppHeaderBar HeaderBar => _headerBar;
+    public StatusBannerBar StatusBanner => _statusBanner;
 
     public double DailyBudgetUsd
     {
@@ -79,8 +127,19 @@ public sealed class DetailDashboardForm : Form
         TimeRangePreset initialRange = TimeRangePreset.Today,
         TokenUnitMode initialUnitMode = TokenUnitMode.Chinese,
         double dailyBudgetUsd = 30.0)
+        : this(DateRangeSelection.FromPreset(initialRange), initialUnitMode, dailyBudgetUsd)
     {
-        _selectedRange = initialRange;
+    }
+
+    public DetailDashboardForm(
+        DateRangeSelection initialDateRange,
+        TokenUnitMode initialUnitMode = TokenUnitMode.Chinese,
+        double dailyBudgetUsd = 30.0)
+    {
+        _dateSelection = initialDateRange;
+        var (initFrom, initTo) = initialDateRange.ResolveBounds(DateOnly.FromDateTime(DateTime.Today));
+        _currentFrom = initFrom;
+        _currentTo = initTo;
         _unitMode = initialUnitMode;
         _dailyBudgetUsd = dailyBudgetUsd > 0 ? dailyBudgetUsd : 30.0;
         _appIcon = AppIconFactory.CreateAppIcon();
@@ -90,6 +149,7 @@ public sealed class DetailDashboardForm : Form
             InitialDelay = 260,
             ReshowDelay = 110
         };
+        _shellToast = new FloatingToastPopup();
 
         Text = "Tokra Pro";
         Icon = _appIcon;
@@ -117,45 +177,33 @@ public sealed class DetailDashboardForm : Form
         MinimumSize = new Size(minW, minH);
         Size = new Size(Math.Max(minW, initW), Math.Max(minH, initH));
 
-        // ========== 双行桌面顶栏 ==========
-        _headerBar = new AppHeaderBar(_selectedRange, _unitMode, DarkPalette.CurrentSkin, _toolTip)
+        // ========== 1. 左侧自适应导航栏（宽屏 196px / <960px 自动收折 58px） ==========
+        _sidebarNav = new AppSidebarNav(_toolTip)
+        {
+            Dock = DockStyle.Left,
+            Width = DarkPalette.S(AppSidebarNav.ExpandedLogicalWidth, dpi)
+        };
+        _sidebarNav.TabChanged += SelectTab;
+        _sidebarNav.ToggleMiniHudRequested += () => ToggleCapsuleRequested?.Invoke();
+        _sidebarNav.ThemeSkinChanged += skin => ThemeSkinChanged?.Invoke(skin);
+        _sidebarNav.SettingsRequested += () => OpenSettingsRequested?.Invoke(SettingsSectionKeys.DataSources);
+        _sidebarNav.TitleBarDragRequested += BeginNativeWindowDrag;
+        _sidebarNav.TitleBarDoubleClicked += ToggleMaximizeRestore;
+
+        // ========== 2. 右侧主内容壳（单行语境顶栏 + 常驻状态横幅 + 主画布） ==========
+        _contentShell = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = DarkPalette.WindowBg
+        };
+
+        _headerBar = new AppHeaderBar(_dateSelection, _unitMode, _toolTip)
         {
             Dock = DockStyle.Top,
             Height = DarkPalette.S(AppHeaderBar.LogicalHeight, dpi)
         };
-        _headerBar.ThemeSkinChanged += skin => ThemeSkinChanged?.Invoke(skin);
-        _headerBar.ToggleMiniHudRequested += () => ToggleCapsuleRequested?.Invoke();
-        _headerBar.MinimizeRequested += () => WindowState = FormWindowState.Minimized;
-        _headerBar.MaximizeToggleRequested += ToggleMaximizeRestore;
-        _headerBar.CloseRequested += RequestCloseOrHide;
-        _headerBar.TabChanged += SelectTab;
-        _headerBar.RangeChanged += range =>
-        {
-            if (_suppressEvents)
-            {
-                return;
-            }
-
-            _selectedRange = range;
-            RangeChanged?.Invoke(range);
-        };
-        _headerBar.ToolFilterChanged += tool =>
-        {
-            if (_suppressEvents)
-            {
-                return;
-            }
-
-            _selectedToolFilter = tool;
-            if (ToolFilterChanged is not null)
-            {
-                ToolFilterChanged.Invoke(tool);
-            }
-            else
-            {
-                RebindViewFromSnapshot();
-            }
-        };
+        _headerBar.DateRangeChanged += OnHeaderDateRangeChanged;
+        _headerBar.ToolFilterChanged += OnHeaderToolFilterChanged;
         _headerBar.UnitToggleRequested += () =>
         {
             TokenUnitMode next = _unitMode == TokenUnitMode.Chinese
@@ -166,6 +214,7 @@ public sealed class DetailDashboardForm : Form
             RebindViewFromSnapshot();
             UnitModeChanged?.Invoke(next);
         };
+        _headerBar.ExportRequested += () => ExportRequested?.Invoke();
         _headerBar.RefreshRequested += () =>
         {
             if (!_isRefreshing)
@@ -173,14 +222,42 @@ public sealed class DetailDashboardForm : Form
                 RefreshRequested?.Invoke();
             }
         };
+        _headerBar.StatusBadgeClicked += () =>
+        {
+            if (!string.IsNullOrWhiteSpace(_activeRefreshIssue) || (_currentSnapshot?.Warnings.Count ?? 0) > 0)
+            {
+                if (DiagnosticsRequested is not null)
+                {
+                    DiagnosticsRequested.Invoke();
+                }
+                else
+                {
+                    OpenSettingsRequested?.Invoke(SettingsSectionKeys.DataSources);
+                }
+            }
+            else if (DiagnosticsRequested is not null)
+            {
+                DiagnosticsRequested.Invoke();
+            }
+        };
+        _headerBar.DiagnosticsRequested += () => DiagnosticsRequested?.Invoke();
+        _headerBar.SettingsRequested += () => OpenSettingsRequested?.Invoke(SettingsSectionKeys.DataSources);
+        _headerBar.MinimizeRequested += () => WindowState = FormWindowState.Minimized;
+        _headerBar.MaximizeToggleRequested += ToggleMaximizeRestore;
+        _headerBar.CloseRequested += RequestCloseOrHide;
         _headerBar.TitleBarDragRequested += BeginNativeWindowDrag;
         _headerBar.TitleBarDoubleClicked += ToggleMaximizeRestore;
 
-        // ========== 主内容画布（极光 + Terminal 点阵背景） ==========
+        _statusBanner = new StatusBannerBar(_toolTip)
+        {
+            Dock = DockStyle.Top,
+            Visible = false
+        };
+
         _canvasHost = new AppCanvasPanel
         {
             Dock = DockStyle.Fill,
-            Padding = new Padding(DarkPalette.S(20, dpi), DarkPalette.S(16, dpi), DarkPalette.S(16, dpi), DarkPalette.S(16, dpi))
+            Padding = new Padding(DarkPalette.S(16, dpi), DarkPalette.S(12, dpi), DarkPalette.S(8, dpi), DarkPalette.S(6, dpi))
         };
 
         _viewHost = new TransparentHostPanel
@@ -188,36 +265,45 @@ public sealed class DetailDashboardForm : Form
             Dock = DockStyle.Fill
         };
 
-        // ========== 页签 1：阶段 3 完整总览页（4 KPI + 65/35 图表 + 搜索排序与展开抽屉表） ==========
+        // ========== 5 个主页面视图 ==========
         _overviewView = new OverviewPageView(_toolTip)
         {
             Dock = DockStyle.Fill
         };
         _overviewView.BudgetEditRequested += OpenBudgetEditorDialog;
         _overviewView.CodexModelInspectRequested += NavigateToCodexModelHealth;
+        _overviewView.ExpandRangeRequested += ExpandDateRangeToAllTime;
+        _overviewView.OpenDataSourcesRequested += () => OpenSettingsRequested?.Invoke(SettingsSectionKeys.DataSources);
+        _overviewView.RescanRequested += () =>
+        {
+            if (!_isRefreshing)
+            {
+                if (RescanRequested is not null) RescanRequested.Invoke();
+                else RefreshRequested?.Invoke();
+            }
+        };
 
-        // ========== 页签 2：阶段 4 完整 52 周热力图 + 24 小时高峰 + 个人纪录 ==========
         _heatmapView = new HeatmapPageView(_toolTip)
         {
             Dock = DockStyle.Fill,
             Visible = false
         };
+        _heatmapView.OpenDataSourcesRequested += () => OpenSettingsRequested?.Invoke(SettingsSectionKeys.DataSources);
 
-        // ========== 页签 3：阶段 5 完整项目归因与活跃 Agent 会话视图 ==========
         _projectsView = new ProjectsPageView(_toolTip)
         {
             Dock = DockStyle.Fill,
             Visible = false
         };
+        _projectsView.ExpandRangeRequested += ExpandDateRangeToAllTime;
+        _projectsView.OpenDataSourcesRequested += () => OpenSettingsRequested?.Invoke(SettingsSectionKeys.DataSources);
 
-        // ========== 页签 4：阶段 4 完整 AI 算力战绩卡（三套海报皮肤 + 全息光效 + 复制/导出 PNG） ==========
         _shareView = new ShareCardPageView(_toolTip)
         {
             Dock = DockStyle.Fill,
             Visible = false
         };
 
-        // ========== 页签 5：GPT / Codex 模型降智体检工作台 ==========
         _modelHealthView = new ModelHealthPageView(_toolTip)
         {
             Dock = DockStyle.Fill,
@@ -238,14 +324,85 @@ public sealed class DetailDashboardForm : Form
 
         _canvasHost.Controls.Add(_viewHost);
 
-        Controls.Add(_canvasHost);
-        Controls.Add(_headerBar);
+        // WinForms Dock 优先级：后 Add 的先占位，确保顶栏居最顶、状态横幅紧随其下、画布填满余下区域
+        _contentShell.Controls.Add(_canvasHost);
+        _contentShell.Controls.Add(_statusBanner);
+        _contentShell.Controls.Add(_headerBar);
+
+        // 侧栏独占最左侧全高，右侧主壳 Fill 占满剩余宽度
+        Controls.Add(_contentShell);
+        Controls.Add(_sidebarNav);
 
         _wheelFilter = new WheelScrollFilter(this, _overviewView, _heatmapView, _projectsView, _modelHealthView);
         Application.AddMessageFilter(_wheelFilter);
 
         ApplyDpiMetrics();
         ApplyTheme();
+    }
+
+    private void OnHeaderDateRangeChanged(DateRangeSelection selection)
+    {
+        if (_suppressEvents)
+        {
+            return;
+        }
+
+        _dateSelection = selection;
+        var (from, to) = selection.ResolveBounds(DateOnly.FromDateTime(DateTime.Today));
+        _currentFrom = from;
+        _currentTo = to;
+
+        if (FilterSelectionChanged is not null)
+        {
+            FilterSelectionChanged.Invoke(selection, _selectedToolFilter);
+        }
+        else
+        {
+            RangeChanged?.Invoke(selection.ToTimeRangePreset());
+        }
+    }
+
+    private void OnHeaderToolFilterChanged(ToolSource? tool)
+    {
+        if (_suppressEvents)
+        {
+            return;
+        }
+
+        _selectedToolFilter = tool;
+        if (FilterSelectionChanged is not null)
+        {
+            FilterSelectionChanged.Invoke(_dateSelection, tool);
+        }
+        else if (ToolFilterChanged is not null)
+        {
+            ToolFilterChanged.Invoke(tool);
+        }
+        else
+        {
+            RebindViewFromSnapshot();
+        }
+    }
+
+    /// <summary>
+    /// 供空状态「扩大日期范围」按钮调用的便捷方法（切换到全部时间并触发统一缓存筛选）。
+    /// </summary>
+    public void ExpandDateRangeToAllTime()
+    {
+        if (_dateSelection.Kind == DateRangeKind.AllTime)
+        {
+            return;
+        }
+
+        SetDateSelectionWithoutNotify(DateRangeSelection.AllTime);
+        if (FilterSelectionChanged is not null)
+        {
+            FilterSelectionChanged.Invoke(DateRangeSelection.AllTime, _selectedToolFilter);
+        }
+        else
+        {
+            RangeChanged?.Invoke(TimeRangePreset.AllTime);
+        }
     }
 
     public static void ShowDiagnosticsDialog(TokenSnapshot? snapshot, Icon appIcon, IWin32Window? owner = null)
@@ -301,6 +458,9 @@ public sealed class DetailDashboardForm : Form
         {
             WindowState = FormWindowState.Maximized;
         }
+
+        _sidebarNav.UpdateResponsiveWidth(ClientSize.Width);
+        _headerBar.LayoutChildren();
     }
 
     public (int X, int Y, int Width, int Height, bool Maximized) GetWindowGeometry()
@@ -322,7 +482,8 @@ public sealed class DetailDashboardForm : Form
 
     public void SetCapsuleVisibleState(bool visible)
     {
-        _headerBar.SetMiniHudActive(visible);
+        _sidebarNav.SetMiniHudActive(visible);
+        _headerBar.ObserveCapsule();
     }
 
     public void NavigateToCodexModelHealth(string modelName)
@@ -339,12 +500,79 @@ public sealed class DetailDashboardForm : Form
         }
     }
 
+    public void ShowShellToast(string title, string? subtitle = null, ToastSeverity severity = ToastSeverity.Info, int durationMs = 2800)
+    {
+        if (!IsDisposed && Visible && WindowState != FormWindowState.Minimized)
+        {
+            _shellToast.Show(_canvasHost, title, subtitle, severity, durationMs);
+        }
+    }
+
+    public void ShowTransientNotice(
+        string message,
+        StatusBannerSeverity severity = StatusBannerSeverity.Info,
+        string? primaryActionText = null,
+        Action? onPrimaryAction = null)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        _statusBanner.ShowBanner(
+            message,
+            severity,
+            primaryActionText,
+            onPrimaryAction,
+            secondaryActionText: null,
+            onSecondaryAction: null,
+            dismissible: true);
+    }
+
+    public void SetSettingsConfigWarning(string? warning)
+    {
+        string? normalized = string.IsNullOrWhiteSpace(warning) ? null : warning.Trim();
+        if (string.Equals(_settingsConfigWarning, normalized, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _settingsConfigWarning = normalized;
+        SyncIssueIndicators();
+    }
+
+    public void SetRefreshIssue(string? issue, bool isFatalError = false)
+    {
+        string? normalized = string.IsNullOrWhiteSpace(issue) ? null : issue.Trim();
+        bool fatal = isFatalError && normalized is not null;
+        bool changed = !string.Equals(_activeRefreshIssue, normalized, StringComparison.Ordinal) || _activeRefreshFatal != fatal;
+        _activeRefreshIssue = normalized;
+        _activeRefreshFatal = fatal;
+        if (_currentSnapshot is not null)
+        {
+            SyncHeaderStatusFromSnapshot(_currentSnapshot);
+        }
+        else
+        {
+            _headerBar.UpdateRefreshStatus(fatal ? "读取失败" : "等待数据", "重新读取本地日志 (F5)",
+                normalized, fatal ? StatusBannerSeverity.Danger : null);
+        }
+        SyncIssueIndicators();
+        if (changed)
+        {
+            RebindViewFromSnapshot();
+        }
+    }
+
     public void SelectTab(DashboardTab tab)
     {
         _activeTab = tab;
+        if (_activeRefreshFatal && _currentSnapshot is null) SyncIssueIndicators();
+        _sidebarNav.SetTabWithoutNotify(tab);
         _headerBar.SetTabWithoutNotify(tab);
 
         _toolTip.Hide();
+        _shellToast.HideImmediate();
         _projectsView.HideToast();
         _shareView.HideToast();
         _modelHealthView.HideToast();
@@ -358,7 +586,6 @@ public sealed class DetailDashboardForm : Form
             _ => _overviewView
         };
 
-        // 1. 在目标页尚处于隐藏态时完成句柄创建、满屏尺寸对齐、无重绘置顶与缓存预热（此时屏幕零变动）
         if (!target.IsHandleCreated)
         {
             _ = target.Handle;
@@ -389,8 +616,6 @@ public sealed class DetailDashboardForm : Form
                 break;
         }
 
-        // 2. 先将已预热好的目标页无重绘置顶并显示、单帧覆盖绘制到位，再隐藏被完全遮盖的其余旧页
-        //    （严禁对切换 Visible 的页面使用 WM_SETREDRAW，否则 WM_SETREDRAW(1) 会强制恢复 WS_VISIBLE 导致旧页复活遮挡）
         _viewHost.SuspendLayout();
         try
         {
@@ -419,11 +644,38 @@ public sealed class DetailDashboardForm : Form
 
     public void SetRangeWithoutNotify(TimeRangePreset range)
     {
+        if (range == TimeRangePreset.Custom)
+        {
+            return;
+        }
+
+        SetDateSelectionWithoutNotify(DateRangeSelection.FromPreset(range));
+    }
+
+    public void SetDateSelectionWithoutNotify(DateRangeSelection selection)
+    {
         _suppressEvents = true;
         try
         {
-            _selectedRange = range;
-            _headerBar.SetRangeWithoutNotify(range);
+            _dateSelection = selection;
+            var (from, to) = selection.ResolveBounds(DateOnly.FromDateTime(DateTime.Today));
+            _currentFrom = from;
+            _currentTo = to;
+            _headerBar.SetDateSelectionWithoutNotify(selection);
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
+    }
+
+    public void SetToolFilterWithoutNotify(ToolSource? toolFilter)
+    {
+        _suppressEvents = true;
+        try
+        {
+            _selectedToolFilter = toolFilter;
+            _headerBar.SetToolFilterWithoutNotify(toolFilter);
         }
         finally
         {
@@ -451,9 +703,12 @@ public sealed class DetailDashboardForm : Form
     {
         BackColor = DarkPalette.WindowBg;
         ForeColor = DarkPalette.TextPrimary;
+        _contentShell.BackColor = DarkPalette.WindowBg;
 
         _canvasHost.InvalidateBackgroundCache();
+        _sidebarNav.ApplyTheme();
         _headerBar.ApplyTheme();
+        _statusBanner.ApplyTheme();
         _overviewView.ApplyTheme();
         _heatmapView.ApplyTheme();
         _projectsView.ApplyTheme();
@@ -466,6 +721,7 @@ public sealed class DetailDashboardForm : Form
         }
 
         _toolTip.RefreshTheme();
+        _shellToast.RefreshTheme();
         RebindViewFromSnapshot();
         Invalidate(true);
     }
@@ -483,7 +739,9 @@ public sealed class DetailDashboardForm : Form
     protected override void OnMove(EventArgs e)
     {
         base.OnMove(e);
+        _headerBar?.UpdateOccupiedArea();
         _toolTip.Hide();
+        _shellToast.HideImmediate();
         _projectsView.HideToast();
         _shareView.HideToast();
         _modelHealthView.HideToast();
@@ -493,6 +751,7 @@ public sealed class DetailDashboardForm : Form
     {
         base.OnDeactivate(e);
         _toolTip.Hide();
+        _shellToast.HideImmediate();
         _projectsView.HideToast();
         _shareView.HideToast();
         _modelHealthView.HideToast();
@@ -504,20 +763,52 @@ public sealed class DetailDashboardForm : Form
         if (!Visible)
         {
             _toolTip.Hide();
+            _shellToast.HideImmediate();
             _shareView.HideToast();
             _modelHealthView.HideToast();
         }
         else if (WindowState != FormWindowState.Minimized)
         {
-            // 主窗体可见后利用空闲期静默预热战绩卡 3 套 1x 轻底图，让首次切到战绩卡 0ms 瞬开
             _shareView.ScheduleIdleWarmup1x(_viewHost.ClientSize);
+        }
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        _headerBar.ObserveCapsule();
+        _sidebarNav.UpdateResponsiveWidth(ClientSize.Width);
+        PerformLayout();
+        _headerBar.LayoutChildren();
+        switch (_activeTab)
+        {
+            case DashboardTab.Overview:
+                _overviewView.LayoutSections();
+                break;
+            case DashboardTab.Heatmap:
+                _heatmapView.LayoutSections();
+                break;
+            case DashboardTab.Projects:
+                _projectsView.LayoutSections();
+                break;
+            case DashboardTab.Share:
+                _shareView.LayoutSections();
+                break;
+            case DashboardTab.ModelHealth:
+                _modelHealthView.LayoutSections();
+                break;
         }
     }
 
     public void SetRefreshing(bool isRefreshing)
     {
+        bool changed = _isRefreshing != isRefreshing;
         _isRefreshing = isRefreshing;
         _headerBar.SetRefreshing(isRefreshing);
+        if (changed && _currentSnapshot is null)
+        {
+            RebindViewFromSnapshot();
+        }
     }
 
     public void UpdateCodexHealth(CodexHealthStateSnapshot healthState)
@@ -535,31 +826,163 @@ public sealed class DetailDashboardForm : Form
             CodexHealthLevel.Suspected => DarkPalette.WarningAmber,
             _ => null
         };
+        string? alertHint = alertCol.HasValue
+            ? (string.IsNullOrWhiteSpace(healthState.HudIndicator.HoverHint)
+                ? $"{healthState.HudIndicator.ModelName} {healthState.HudIndicator.ShortTag}"
+                : healthState.HudIndicator.HoverHint)
+            : null;
+
+        _sidebarNav.SetCodexAlert(alertCol, alertHint);
         _headerBar.SetCodexHealthBanner(banner, alertCol);
     }
 
+    /// <summary>
+    /// 保留原有单参快照绑定签名（向后兼容既有调用与截图/测试代码）。
+    /// </summary>
     public void UpdateSnapshot(TokenSnapshot snapshot)
     {
-        _currentSnapshot = snapshot;
-        SetRangeWithoutNotify(snapshot.Range);
+        UpdateSnapshot(snapshot, comparison: null, projectTrendProvider: _projectTrendProvider);
+    }
 
-        string timeText = snapshot.RefreshedAt.ToLocalTime().ToString("HH:mm:ss");
-        string rangeLabel = snapshot.Range switch
+    /// <summary>
+    /// 完整快照绑定：同步快照、上期环比比较结果、项目每日趋势委托以及当前有效日期区间。
+    /// </summary>
+    public void UpdateSnapshot(
+        TokenSnapshot snapshot,
+        PeriodComparison? comparison,
+        Func<string, IReadOnlyList<ProjectDay>>? projectTrendProvider = null)
+    {
+        _currentSnapshot = snapshot;
+        _currentComparison = comparison;
+        if (projectTrendProvider is not null)
         {
-            TimeRangePreset.Today => "今日",
-            TimeRangePreset.Last7Days => "近7天",
-            TimeRangePreset.Last30Days => "近30天",
-            _ => "全部"
-        };
+            _projectTrendProvider = projectTrendProvider;
+        }
+
+        // 仅当外部直接推送非 Custom 预设快照且当前未处于细分日期预设时，同步顶栏预设显示
+        if (snapshot.Range != TimeRangePreset.Custom && !_dateSelection.UsesQueryPeriod)
+        {
+            SetDateSelectionWithoutNotify(DateRangeSelection.FromPreset(snapshot.Range));
+        }
+
+        if (snapshot.From.HasValue && snapshot.To.HasValue)
+        {
+            _currentFrom = snapshot.From;
+            _currentTo = snapshot.To;
+        }
+        else
+        {
+            var (resolvedFrom, resolvedTo) = _dateSelection.ResolveBounds(DateOnly.FromDateTime(DateTime.Today));
+            _currentFrom = resolvedFrom;
+            _currentTo = resolvedTo;
+        }
+
+        SyncHeaderStatusFromSnapshot(snapshot);
+        SyncIssueIndicators();
+        RebindViewFromSnapshot();
+    }
+
+    private void SyncHeaderStatusFromSnapshot(TokenSnapshot snapshot)
+    {
+        string timeText = snapshot.RefreshedAt.ToLocalTime().ToString("HH:mm:ss");
+        string rangeLabel = CurrentRangeDisplayLabel;
+        string? issueText = _activeRefreshIssue ?? snapshot.Warnings.FirstOrDefault();
+        StatusBannerSeverity? severity = _activeRefreshFatal
+            ? StatusBannerSeverity.Danger
+            : (!string.IsNullOrWhiteSpace(issueText) ? StatusBannerSeverity.Warning : null);
 
         double burnRate = snapshot.Analytics?.RecentBurnRatePerMin ?? 0.0;
-        string badgeText = burnRate >= 100.0
-            ? $"{TokenAggregatorService.FormatTokens((long)Math.Round(burnRate), _unitMode)} tok/min"
-            : $"{rangeLabel} {TokenAggregatorService.FormatTokens(snapshot.TotalTokens, _unitMode)} · {snapshot.TotalCalls:N0}次";
-        string refreshTip = $"立即刷新本地日志 (F5)\n更新于 {timeText} · 耗时 {snapshot.TotalElapsedMs}ms";
-        _headerBar.UpdateRefreshStatus(badgeText, refreshTip);
+        string badgeText;
+        if (_activeRefreshFatal)
+        {
+            badgeText = "刷新失败 · 查看";
+        }
+        else if (!string.IsNullOrWhiteSpace(issueText))
+        {
+            badgeText = "部分数据异常";
+        }
+        else if (burnRate >= 100.0)
+        {
+            badgeText = $"{TokenAggregatorService.FormatTokens((long)Math.Round(burnRate), _unitMode)} / 分钟";
+        }
+        else
+        {
+            badgeText = $"更新于 {snapshot.RefreshedAt.ToLocalTime():HH:mm}";
+        }
 
-        RebindViewFromSnapshot();
+        string refreshTip = $"立即刷新本地日志 (F5)\n最后成功：{timeText} · 耗时 {snapshot.TotalElapsedMs}ms";
+        string statusTip = string.IsNullOrWhiteSpace(issueText)
+            ? $"状态正常 · 最后成功 {timeText}（耗时 {snapshot.TotalElapsedMs}ms）\n当前范围：{rangeLabel} · {TokenAggregatorService.FormatTokens(snapshot.TotalTokens, _unitMode)} tokens / {snapshot.TotalCalls:N0} 次调用\n点击查看数据源诊断"
+            : _activeRefreshFatal
+                ? $"刷新失败：{issueText}\n最后成功：{timeText} · 已保留上次有效统计\n点击查看数据源诊断"
+                : $"数据提醒：{issueText}\n最后刷新：{timeText} · 部分数据源读取受限，当前仅展示已成功读取的数据 · 点击查看诊断";
+
+        _headerBar.UpdateRefreshStatus(badgeText, refreshTip, statusTip, severity);
+    }
+
+    private void SyncIssueIndicators()
+    {
+        string? warning = _activeRefreshIssue ?? _currentSnapshot?.Warnings.FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(warning))
+        {
+            _sidebarNav.SetSettingsAlert(true, warning);
+            if (_activeRefreshFatal && _currentSnapshot is null && _activeTab == DashboardTab.Overview)
+            {
+                // 首次失败时，总览的居中提示已提供诊断和重试入口。
+                _lastBannerKey = null;
+                _statusBanner.ClearBanner();
+                return;
+            }
+            StatusBannerSeverity sev = _activeRefreshFatal ? StatusBannerSeverity.Danger : StatusBannerSeverity.Warning;
+            string bannerText = _activeRefreshFatal
+                ? (_currentSnapshot is null ? warning : $"刷新未完成，当前显示上次结果 · {_currentSnapshot.RefreshedAt.ToLocalTime():MM-dd HH:mm} · {warning}")
+                : (warning.Contains("部分数据源读取受限", StringComparison.Ordinal) || warning.Contains("当前仅展示已成功读取的数据", StringComparison.Ordinal)
+                    ? (warning.Contains("查看诊断", StringComparison.Ordinal) ? warning : $"{warning} · 点击查看诊断")
+                    : $"部分数据源读取受限，当前仅展示已成功读取的数据：{warning} · 点击查看诊断");
+            string bannerKey = $"refresh:{sev}:{bannerText}";
+            if (!string.Equals(_lastBannerKey, bannerKey, StringComparison.Ordinal))
+            {
+                _lastBannerKey = bannerKey;
+                _statusBanner.ShowBanner(
+                    bannerText,
+                    sev,
+                    primaryActionText: "查看诊断",
+                    onPrimaryAction: () => DiagnosticsRequested?.Invoke(),
+                    secondaryActionText: "重新扫描",
+                    onSecondaryAction: () =>
+                    {
+                        if (!_isRefreshing)
+                        {
+                            if (RescanRequested is not null) RescanRequested.Invoke();
+                            else RefreshRequested?.Invoke();
+                        }
+                    },
+                    dismissible: true);
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(_settingsConfigWarning))
+        {
+            _sidebarNav.SetSettingsAlert(true, _settingsConfigWarning);
+            string bannerKey = $"settings:{_settingsConfigWarning}";
+            if (!string.Equals(_lastBannerKey, bannerKey, StringComparison.Ordinal))
+            {
+                _lastBannerKey = bannerKey;
+                _statusBanner.ShowBanner(
+                    _settingsConfigWarning,
+                    StatusBannerSeverity.Warning,
+                    primaryActionText: "偏好设置",
+                    onPrimaryAction: () => OpenSettingsRequested?.Invoke(SettingsSectionKeys.FloatingHud),
+                    secondaryActionText: null,
+                    onSecondaryAction: null,
+                    dismissible: true);
+            }
+        }
+        else
+        {
+            _sidebarNav.SetSettingsAlert(false);
+            _lastBannerKey = null;
+            _statusBanner.ClearBanner();
+        }
     }
 
     public void PrepareForCapture(int logicalWidth, int logicalHeight)
@@ -570,6 +993,7 @@ public sealed class DetailDashboardForm : Form
         ApplyDpiMetrics();
         ApplyTheme();
         PerformLayout();
+        _sidebarNav.UpdateResponsiveWidth(ClientSize.Width);
         _headerBar.LayoutChildren();
         _overviewView.LayoutSections();
         _heatmapView.LayoutSections();
@@ -580,12 +1004,77 @@ public sealed class DetailDashboardForm : Form
         Update();
     }
 
+    public void SetDateSelectionForCapture(DateRangeSelection selection)
+    {
+        SetDateSelectionWithoutNotify(selection);
+        _headerBar.LayoutChildren();
+        Invalidate(true);
+        Update();
+    }
+
+    public void SetRefreshIssueForCapture(string? issue, bool isFatal = false)
+    {
+        _lastBannerKey = null;
+        SetRefreshIssue(issue, isFatal);
+        PerformLayout();
+        Invalidate(true);
+        Update();
+    }
+
     public void ScrollModelHealthForCapture(bool toBottom)
     {
         if (toBottom) _modelHealthView.ScrollToBottom();
         else _modelHealthView.ScrollToTop();
         Invalidate(true);
         Update();
+    }
+
+    public void SelectCodexModelForCapture(string modelSlug)
+    {
+        _modelHealthView.SelectModelAndFocus(modelSlug);
+        Invalidate(true);
+        Update();
+    }
+
+    public void ScrollModelHealthToTrendForCapture()
+    {
+        _modelHealthView.ScrollToTrendCard();
+        Invalidate(true);
+        Update();
+    }
+
+    public bool SelectProjectForCapture(string workspacePath)
+    {
+        bool ok = _projectsView.SelectProjectForCapture(workspacePath);
+        Invalidate(true);
+        Update();
+        return ok;
+    }
+
+    public void ScrollProjectsToTrendForCapture()
+    {
+        _projectsView.ScrollToTrendCard();
+        Invalidate(true);
+        Update();
+    }
+
+    public void ClearSnapshotForCapture(bool isInitialLoading, string? refreshError = null)
+    {
+        _currentSnapshot = null;
+        _currentComparison = null;
+        _isRefreshing = isInitialLoading;
+        _activeRefreshIssue = string.IsNullOrWhiteSpace(refreshError) ? null : refreshError.Trim();
+        _activeRefreshFatal = !string.IsNullOrWhiteSpace(_activeRefreshIssue);
+        SyncIssueIndicators();
+        RebindViewFromSnapshot();
+        Invalidate(true);
+        Update();
+    }
+
+    public Bitmap RenderDatePickerPopupPreviewForCapture(DateRangeSelection selection, DateOnly today)
+    {
+        using var picker = new DateRangePickerPopup();
+        return picker.RenderPreviewBitmap(selection, today, DeviceDpi);
     }
 
     public void ScrollProjectsForCapture(bool toSessions)
@@ -617,6 +1106,10 @@ public sealed class DetailDashboardForm : Form
         Invalidate(true);
         Update();
     }
+
+    // The character tracks the same unfiltered daily snapshot as the HUD,
+    // independently of the date range and tool selected for the poster.
+    internal void UpdateShareCardToday(TokenSnapshot today) => _shareView.UpdateDailyUsage(today);
 
     public void SetSharePosterStyleForCapture(SharePosterStyle style)
     {
@@ -756,6 +1249,8 @@ public sealed class DetailDashboardForm : Form
         base.OnResize(e);
         _headerBar?.SetMaximizedState(WindowState == FormWindowState.Maximized);
         Padding = WindowState == FormWindowState.Maximized ? Padding.Empty : new Padding(1);
+        _sidebarNav?.UpdateResponsiveWidth(ClientSize.Width);
+        _headerBar?.LayoutChildren();
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -767,6 +1262,7 @@ public sealed class DetailDashboardForm : Form
         }
 
         ApplyDpiMetrics();
+        _sidebarNav.UpdateResponsiveWidth(ClientSize.Width);
         _headerBar.LayoutChildren();
         _overviewView.LayoutSections();
         _heatmapView.LayoutSections();
@@ -800,6 +1296,13 @@ public sealed class DetailDashboardForm : Form
         if (e.KeyCode == Keys.Escape)
         {
             e.Handled = true;
+            if (_headerBar.HasOpenPopup || _sidebarNav.HasOpenPopup)
+            {
+                _headerBar.ClosePopups();
+                _sidebarNav.ClosePopups();
+                return;
+            }
+
             RequestCloseOrHide();
             return;
         }
@@ -824,6 +1327,7 @@ public sealed class DetailDashboardForm : Form
         if (disposing)
         {
             Application.RemoveMessageFilter(_wheelFilter);
+            _shellToast.Dispose();
             _toolTip.Dispose();
             _appIcon.Dispose();
         }
@@ -833,22 +1337,38 @@ public sealed class DetailDashboardForm : Form
 
     private void RebindViewFromSnapshot()
     {
-        _overviewView.UpdateData(_currentSnapshot, _unitMode, _dailyBudgetUsd);
-        _heatmapView.UpdateData(_currentSnapshot, _unitMode);
-        _projectsView.UpdateData(_currentSnapshot, _unitMode);
-        _shareView.UpdateData(_currentSnapshot, _unitMode);
+        string rangeLabel = CurrentRangeDisplayLabel;
+        bool isInitialLoading = _isRefreshing && _currentSnapshot is null;
+        // 有历史数据时异常常驻提示已由主壳 StatusBannerBar 统一展示，避免与总览页内警告条双层重复；
+        // 仅在无历史快照时把错误信息传给总览页呈现全屏读取失败空状态。
+        string? overviewError = _currentSnapshot is null ? _activeRefreshIssue : null;
+        _overviewView.UpdateData(
+            _currentSnapshot,
+            _unitMode,
+            _dailyBudgetUsd,
+            _currentComparison,
+            rangeLabel,
+            isInitialLoading,
+            overviewError);
+        _heatmapView.UpdateData(_currentSnapshot, _unitMode, rangeLabel, _currentFrom, _currentTo);
+        _projectsView.UpdateData(_currentSnapshot, _unitMode, rangeLabel, _currentFrom, _currentTo, _projectTrendProvider);
+        _shareView.UpdateData(_currentSnapshot, _unitMode, rangeLabel);
     }
 
     private void ApplyDpiMetrics()
     {
         int dpi = DeviceDpi;
         MinimumSize = new Size(DarkPalette.S(MinLogicalWidth, dpi), DarkPalette.S(MinLogicalHeight, dpi));
+        _sidebarNav.UpdateResponsiveWidth(ClientSize.Width);
         _headerBar.Height = DarkPalette.S(AppHeaderBar.LogicalHeight, dpi);
-        _canvasHost.Padding = new Padding(DarkPalette.S(20, dpi), DarkPalette.S(16, dpi), DarkPalette.S(16, dpi), DarkPalette.S(16, dpi));
+        _statusBanner.Height = DarkPalette.S(StatusBannerBar.LogicalHeight, dpi);
+        _canvasHost.Padding = new Padding(DarkPalette.S(16, dpi), DarkPalette.S(12, dpi), DarkPalette.S(8, dpi), DarkPalette.S(6, dpi));
     }
 
     private void RequestCloseOrHide()
     {
+        _headerBar.ClosePopups();
+        _sidebarNav.ClosePopups();
         if (CloseRequested is not null)
         {
             CloseRequested.Invoke();
@@ -1014,6 +1534,7 @@ public sealed class DetailDashboardForm : Form
             BackColor = DarkPalette.WindowBg;
             ForeColor = DarkPalette.TextPrimary;
             FormBorderStyle = FormBorderStyle.FixedDialog;
+            DialogBackdrop.Attach(this);
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterParent;
@@ -1040,7 +1561,7 @@ public sealed class DetailDashboardForm : Form
                 BackColor = DarkPalette.Surface,
                 ForeColor = DarkPalette.TextPrimary,
                 Font = _inputFont,
-                Text = currentBudgetUsd.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture),
+                Text = currentBudgetUsd.ToString("0.################", System.Globalization.CultureInfo.InvariantCulture),
                 Location = new Point(DarkPalette.S(18, dpi), DarkPalette.S(46, dpi)),
                 Size = new Size(ClientSize.Width - DarkPalette.S(36, dpi), DarkPalette.S(30, dpi))
             };
@@ -1050,7 +1571,7 @@ public sealed class DetailDashboardForm : Form
                 Text = "保存",
                 IsActive = true,
                 Size = new Size(DarkPalette.S(82, dpi), DarkPalette.S(30, dpi)),
-                Location = new Point(ClientSize.Width - DarkPalette.S(186, dpi), ClientSize.Height - DarkPalette.S(44, dpi))
+                Location = new Point(ClientSize.Width - DarkPalette.S(98, dpi), ClientSize.Height - DarkPalette.S(44, dpi))
             };
             okBtn.Click += (_, _) => TryAccept();
 
@@ -1058,7 +1579,7 @@ public sealed class DetailDashboardForm : Form
             {
                 Text = "取消",
                 Size = new Size(DarkPalette.S(80, dpi), DarkPalette.S(30, dpi)),
-                Location = new Point(ClientSize.Width - DarkPalette.S(96, dpi), ClientSize.Height - DarkPalette.S(44, dpi))
+                Location = new Point(ClientSize.Width - DarkPalette.S(186, dpi), ClientSize.Height - DarkPalette.S(44, dpi))
             };
             cancelBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
 
@@ -1077,7 +1598,7 @@ public sealed class DetailDashboardForm : Form
             if (double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double val)
                 && !double.IsNaN(val) && !double.IsInfinity(val) && val > 0 && val <= 100_000)
             {
-                EnteredBudgetUsd = Math.Round(val, 2);
+                EnteredBudgetUsd = val;
                 DialogResult = DialogResult.OK;
                 Close();
                 return;
@@ -1116,6 +1637,7 @@ public sealed class DetailDashboardForm : Form
             BackColor = DarkPalette.WindowBg;
             ForeColor = DarkPalette.TextPrimary;
             FormBorderStyle = FormBorderStyle.FixedDialog;
+            DialogBackdrop.Attach(this);
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterParent;
@@ -1202,7 +1724,7 @@ public sealed class DetailDashboardForm : Form
 
             sb.AppendLine($"刷新时间：{snap.RefreshedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
             sb.AppendLine($"刷新耗时：{snap.TotalElapsedMs} ms");
-            sb.AppendLine($"时间范围：{snap.Range}");
+            sb.AppendLine($"时间范围：{snap.Range} ({snap.From?.ToString("yyyy-MM-dd") ?? "-"} 至 {snap.To?.ToString("yyyy-MM-dd") ?? "-"})");
             sb.AppendLine($"汇总调用：{snap.TotalCalls:N0}");
             sb.AppendLine($"汇总消耗：{snap.TotalTokens:N0} tokens（缓存命中率 {TokenAggregatorService.FormatPercent(snap.CacheHitRate)}）");
             sb.AppendLine($"等效估算：{ModelPricingService.FormatUsd(snap.EstimatedCostUsd)}（缓存已省 {ModelPricingService.FormatUsd(snap.CacheSavedUsd)}）");

@@ -4,68 +4,159 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using Tokra.Models;
+using Tokra.Services;
 using Tokra.Theme;
 
 namespace Tokra.UI.Controls;
 
 /// <summary>
-/// 原型同款无边框桌面双行顶栏：
-/// 第 1 行：品牌 Logo + Tokra Pro + LOCAL 0 TELEMETRY 呼吸绿点 + 实时摘要徽章 | 5 套主题胶囊 + 迷你悬浮窗 + 窗口三键；
-/// 第 2 行：4 大导航页签（总览 / 热力图 / 项目与会话 / 算力战绩卡） | 时间范围 + 工具筛选 + 单位切换 + 刷新按钮。
+/// 商业级单行极简语境顶栏（约 54px 高度，与左侧 AppSidebarNav 顶部品牌区齐平）：
+/// - 左侧：当前页面标题 + 实时速率 / 刷新状态脉冲胶囊（刷新中、最后成功时间、异常可点击）；
+/// - 右侧（数据视图）：「日期范围 ▾」「工具来源 ▾」「万/亿」「导出」「刷新」与窗口三键，窄屏优先将次要按钮收入「⋯」溢出菜单；
+/// - 右侧（模型体检页）：自动隐藏统计日期与工具筛选，展示通道与模型目录摘要胶囊；
+/// - 严禁出现孤立的「全部」，始终明确写为「全部时间」「全部工具」。
 /// </summary>
 public sealed class AppHeaderBar : Panel
 {
-    public const float LogicalHeight = 94f;
+    public const float LogicalHeight = 52f;
 
     private readonly ThemedToolTip _toolTip;
     private readonly System.Windows.Forms.Timer _pulseTimer;
     private float _pulsePhase;
 
-    // 第 1 行右侧交互控件
-    private readonly SegmentedPillBar<AppThemeSkin> _themeSelector;
-    private readonly PillActionButton _miniHudButton;
+    // 数据视图交互控件
+    private readonly ThemedDropdownButton _rangeSelector;
+    private readonly ThemedDropdownButton _toolSelector;
+    private readonly PillActionButton _unitButton;
+    private readonly PillActionButton _exportButton;
+    private readonly ThemedDropdownButton _overflowButton;
+    private readonly RefreshIconButton _refreshButton;
+
+    // 窗口三键
     private readonly WindowChromeButton _minimizeButton;
     private readonly WindowChromeButton _maximizeButton;
     private readonly WindowChromeButton _closeButton;
 
-    // 第 2 行交互控件
-    private readonly SegmentedPillBar<DashboardTab> _tabSelector;
-    private readonly SegmentedPillBar<TimeRangePreset> _rangeSelector;
-    private readonly SegmentedPillBar<ToolFilterOption> _toolSelector;
-    private readonly PillActionButton _unitButton;
-    private readonly RefreshIconButton _refreshButton;
+    // 自绘弹出浮层
+    private readonly DateRangePickerPopup _datePickerPopup;
+    private readonly ThemedPopupMenu _toolMenu;
+    private readonly ThemedPopupMenu _overflowMenu;
+
+    private DashboardTab _activeTab = DashboardTab.Overview;
+    private DateRangeSelection _dateSelection = DateRangeSelection.Today;
+    private ToolSource? _selectedTool;
+    private TokenUnitMode _unitMode = TokenUnitMode.Chinese;
+    private bool _isRefreshing;
 
     private string _statusBadgeText = "同步本地日志...";
+    private string _statusBadgeTooltip = "正在同步本地 AI 工具用量日志";
+    private StatusBannerSeverity? _statusIssueSeverity;
     private string _codexHealthBannerText = "Codex 模型目录就绪";
     private Color? _codexAlertColor;
-    private bool _suppressEvents;
+
+    private RectangleF _statusBadgeRect = RectangleF.Empty;
     private Rectangle _pulseInvalidateRect = Rectangle.Empty;
+    private bool _statusBadgeHovered;
+    private bool _showingStatusTip;
     private int _dividerX = -1;
     private int _dividerTop;
     private int _dividerBottom;
+    private bool _overflowHasExport;
+    private bool _overflowHasUnit;
+    private FloatingCapsuleForm? _capsule;
+    private Rectangle _occupied;
+    private int _titleInset;
+    private bool _layingOut;
+    private int FirstRowHeight => DarkPalette.S(LogicalHeight, DeviceDpi);
 
-    public event Action<AppThemeSkin>? ThemeSkinChanged;
-    public event Action? ToggleMiniHudRequested;
+    // 只让看板控件避开置顶的迷你窗，不写回悬浮窗位置和用户偏好。
+    internal void ObserveCapsule()
+    {
+        var next = Visible ? FloatingCapsuleForm.LayoutSource : null;
+        if (_capsule != next)
+        {
+            DetachCapsule();
+            _capsule = next;
+            if (next is not null)
+            {
+                next.LocationChanged += CapsuleLayoutChanged;
+                next.SizeChanged += CapsuleLayoutChanged;
+                next.VisibleChanged += CapsuleLayoutChanged;
+                next.OverlayLayoutChanged += CapsuleLayoutChanged;
+            }
+        }
+        UpdateOccupiedArea();
+    }
+
+    private void DetachCapsule()
+    {
+        if (_capsule is null) return;
+        _capsule.LocationChanged -= CapsuleLayoutChanged;
+        _capsule.SizeChanged -= CapsuleLayoutChanged;
+        _capsule.VisibleChanged -= CapsuleLayoutChanged;
+        _capsule.OverlayLayoutChanged -= CapsuleLayoutChanged;
+        _capsule = null;
+    }
+
+    private void CapsuleLayoutChanged(object? sender, EventArgs e) => UpdateOccupiedArea();
+
+    private Rectangle CapsuleInHeader()
+    {
+        if (!IsHandleCreated || !Visible || _capsule is not { IsDisposed: false, OverlaysDashboard: true })
+            return Rectangle.Empty;
+        var rect = RectangleToClient(_capsule.GetDesktopAnchorRect());
+        return new Rectangle(0, 0, ClientSize.Width, FirstRowHeight).IntersectsWith(rect)
+            ? rect : Rectangle.Empty;
+    }
+
+    internal void UpdateOccupiedArea()
+    {
+        if (!IsDisposed && !Disposing && _occupied != CapsuleInHeader())
+            LayoutChildren();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (!Disposing && !IsDisposed) ObserveCapsule();
+    }
+
+    public event Action<DateRangeSelection>? DateRangeChanged;
+    public event Action<ToolSource?>? ToolFilterChanged;
+    public event Action? UnitToggleRequested;
+    public event Action? ExportRequested;
+    public event Action? RefreshRequested;
+    public event Action? StatusBadgeClicked;
+    public event Action? DiagnosticsRequested;
+    public event Action? SettingsRequested;
     public event Action? MinimizeRequested;
     public event Action? MaximizeToggleRequested;
     public event Action? CloseRequested;
-    public event Action<DashboardTab>? TabChanged;
-    public event Action<TimeRangePreset>? RangeChanged;
-    public event Action<ToolSource?>? ToolFilterChanged;
-    public event Action? UnitToggleRequested;
-    public event Action? RefreshRequested;
     public event Action? TitleBarDragRequested;
     public event Action? TitleBarDoubleClicked;
 
-    public DashboardTab SelectedTab => _tabSelector.SelectedValue;
+    public DashboardTab SelectedTab => _activeTab;
+    public DateRangeSelection SelectedDateRange => _dateSelection;
+    public ToolSource? SelectedToolFilter => _selectedTool;
+    public bool HasOpenPopup => _datePickerPopup.IsOpen || _toolMenu.IsOpen || _overflowMenu.IsOpen;
+
+    // 公开只读访问器，便于布局检查与回归测试核验按钮可点击区域
+    public Control RangeTriggerControl => _rangeSelector;
+    public Control ToolTriggerControl => _toolSelector;
+    public Control UnitTriggerControl => _unitButton;
+    public Control ExportTriggerControl => _exportButton;
+    public Control OverflowTriggerControl => _overflowButton;
+    public Control RefreshTriggerControl => _refreshButton;
 
     public AppHeaderBar(
-        TimeRangePreset initialRange,
+        DateRangeSelection initialDateRange,
         TokenUnitMode initialUnitMode,
-        AppThemeSkin initialSkin,
         ThemedToolTip sharedToolTip)
     {
         _toolTip = sharedToolTip;
+        _dateSelection = initialDateRange;
+        _unitMode = initialUnitMode;
+
         DoubleBuffered = true;
         SetStyle(
             ControlStyles.AllPaintingInWmPaint
@@ -75,37 +166,71 @@ public sealed class AppHeaderBar : Panel
             true);
         BackColor = DarkPalette.HeaderBg;
 
-        // 5 套主题切换胶囊（原型 3 套主打 + 完整保留青雾/暖沙）
-        var themeItems = DarkPalette.AllThemes.Select(p =>
-            new SegmentItem<AppThemeSkin>(
-                Value: p.Skin,
-                Label: p.DisplayName,
-                ShortLabel: GetShortThemeLabel(p.Skin),
-                DotColor: () => p.PreviewDot,
-                ToolTipText: $"切换主题：{p.FullLabel}")).ToList();
+        _datePickerPopup = new DateRangePickerPopup();
+        _toolMenu = new ThemedPopupMenu();
+        _overflowMenu = new ThemedPopupMenu();
 
-        _themeSelector = new SegmentedPillBar<AppThemeSkin>(themeItems, initialSkin, _toolTip)
+        // 1. 日期范围下拉按钮
+        _rangeSelector = new ThemedDropdownButton
         {
-            FontLogicalPx = 10.9f,
-            HorizontalItemPadPx = 8.5f
+            Icon = PillIconKind.Calendar,
+            ShowChevron = true,
+            MaxWidthLogical = 216
         };
-        _themeSelector.SelectionChanged += skin =>
+        _rangeSelector.Click += (_, _) => OpenDatePickerPopup();
+
+        // 2. 工具来源下拉按钮
+        _toolSelector = new ThemedDropdownButton
         {
-            if (!_suppressEvents)
+            Icon = PillIconKind.Filter,
+            ShowChevron = true,
+            MaxWidthLogical = 136
+        };
+        _toolSelector.Click += (_, _) => OpenToolFilterPopup();
+        _toolMenu.Closed += () => _toolSelector.IsOpen = false;
+
+        // 3. 单位切换按钮
+        _unitButton = new PillActionButton
+        {
+            Text = GetUnitLabel(initialUnitMode),
+            UseMonoFont = true
+        };
+        _unitButton.Click += (_, _) => UnitToggleRequested?.Invoke();
+        _toolTip.SetToolTip(_unitButton, "点击切换数值单位（万/亿 ↔ K/M/B）");
+
+        // 4. 导出报表按钮
+        _exportButton = new PillActionButton
+        {
+            Text = "导出",
+            Icon = PillIconKind.Download
+        };
+        _exportButton.Click += (_, _) => ExportRequested?.Invoke();
+        _toolTip.SetToolTip(_exportButton, "导出本地用量报表（CSV / Excel 工作簿）");
+
+        // 5. 窄屏溢出菜单按钮
+        _overflowButton = new ThemedDropdownButton
+        {
+            Icon = PillIconKind.More,
+            IconOnly = true,
+            ShowChevron = false,
+            Visible = false
+        };
+        _overflowButton.Click += (_, _) => OpenOverflowMenu();
+        _overflowMenu.Closed += () => _overflowButton.IsOpen = false;
+        _toolTip.SetToolTip(_overflowButton, "更多操作（导出、单位切换、数据源诊断）");
+
+        // 6. 刷新按钮
+        _refreshButton = new RefreshIconButton();
+        _refreshButton.Click += (_, _) =>
+        {
+            if (_refreshButton.Enabled)
             {
-                ThemeSkinChanged?.Invoke(skin);
+                RefreshRequested?.Invoke();
             }
         };
+        _toolTip.SetToolTip(_refreshButton, "立即刷新本地日志 (F5)");
 
-        _miniHudButton = new PillActionButton
-        {
-            Text = "迷你悬浮窗",
-            Icon = PillIconKind.MiniHud,
-            IconColor = () => DarkPalette.CyanAccent
-        };
-        _miniHudButton.Click += (_, _) => ToggleMiniHudRequested?.Invoke();
-        _toolTip.SetToolTip(_miniHudButton, "显示或隐藏桌面迷你悬浮胶囊");
-
+        // 7. 窗口三键
         _minimizeButton = new WindowChromeButton(WindowChromeKind.Minimize);
         _minimizeButton.Click += (_, _) => MinimizeRequested?.Invoke();
         _toolTip.SetToolTip(_minimizeButton, "最小化");
@@ -118,118 +243,22 @@ public sealed class AppHeaderBar : Panel
         _closeButton.Click += (_, _) => CloseRequested?.Invoke();
         _toolTip.SetToolTip(_closeButton, "关闭面板（继续托盘常驻）");
 
-        // 5 个主导航页签
-        _tabSelector = new SegmentedPillBar<DashboardTab>(
-            [
-                new SegmentItem<DashboardTab>(DashboardTab.Overview, "总览", "总览", Icon: PillIconKind.Overview, ToolTipText: "核心指标、趋势图与模型明细 (Ctrl+1)"),
-                new SegmentItem<DashboardTab>(DashboardTab.Heatmap, "热力图", "热力图", Icon: PillIconKind.Heatmap, ToolTipText: "52 周算力贡献与 24 小时高峰分布 (Ctrl+2)"),
-                new SegmentItem<DashboardTab>(DashboardTab.Projects, "项目与会话", "项目", Icon: PillIconKind.Projects, ToolTipText: "工作区算力归因与活跃 Agent 会话 (Ctrl+3)"),
-                new SegmentItem<DashboardTab>(DashboardTab.Share, "算力战绩卡", "战绩卡", Icon: PillIconKind.Share, ToolTipText: "生成与复制本地 AI 算力战绩卡片 (Ctrl+4)"),
-                new SegmentItem<DashboardTab>(DashboardTab.ModelHealth, "模型体检", "体检", Icon: PillIconKind.ModelHealth, ToolTipText: "手动选择 GPT / Codex 模型与思考档位进行降智检测与对比 (Ctrl+5)", AlertDotColor: () => _codexAlertColor)
-            ],
-            DashboardTab.Overview,
-            _toolTip)
-        {
-            FontLogicalPx = 11.4f,
-            HorizontalItemPadPx = 11f
-        };
-        _tabSelector.SelectionChanged += tab =>
-        {
-            SyncTabFilterVisibility();
-            if (!_suppressEvents)
-            {
-                TabChanged?.Invoke(tab);
-            }
-        };
-
-        // 时间范围
-        _rangeSelector = new SegmentedPillBar<TimeRangePreset>(
-            [
-                new SegmentItem<TimeRangePreset>(TimeRangePreset.Today, "今日", "今日"),
-                new SegmentItem<TimeRangePreset>(TimeRangePreset.Last7Days, "7天", "7天"),
-                new SegmentItem<TimeRangePreset>(TimeRangePreset.Last30Days, "30天", "30天"),
-                new SegmentItem<TimeRangePreset>(TimeRangePreset.AllTime, "全部", "全部")
-            ],
-            initialRange,
-            _toolTip)
-        {
-            FontLogicalPx = 11f,
-            HorizontalItemPadPx = 9f
-        };
-        _rangeSelector.SelectionChanged += range =>
-        {
-            if (!_suppressEvents)
-            {
-                RangeChanged?.Invoke(range);
-            }
-        };
-
-        // 工具筛选
-        _toolSelector = new SegmentedPillBar<ToolFilterOption>(
-            [
-                new SegmentItem<ToolFilterOption>(ToolFilterOption.All, "全部", "全部"),
-                new SegmentItem<ToolFilterOption>(ToolFilterOption.Antigravity, "AGY", "AGY", () => DarkPalette.ToolAntigravity, ToolTipText: "仅查看 Antigravity"),
-                new SegmentItem<ToolFilterOption>(ToolFilterOption.Codex, "Codex", "CDX", () => DarkPalette.ToolCodex, ToolTipText: "仅查看 Codex"),
-                new SegmentItem<ToolFilterOption>(ToolFilterOption.Dsh, "DSH", "DSH", () => DarkPalette.ToolDsh, ToolTipText: "仅查看 DSH / Magpie"),
-                new SegmentItem<ToolFilterOption>(ToolFilterOption.ClaudeCode, "Claude", "CLD", () => DarkPalette.ToolClaudeCode, ToolTipText: "仅查看 Claude Code")
-            ],
-            ToolFilterOption.All,
-            _toolTip)
-        {
-            FontLogicalPx = 11f,
-            HorizontalItemPadPx = 8.5f
-        };
-        _toolSelector.SelectionChanged += opt =>
-        {
-            if (_suppressEvents)
-            {
-                return;
-            }
-
-            ToolSource? tool = opt switch
-            {
-                ToolFilterOption.Antigravity => ToolSource.Antigravity,
-                ToolFilterOption.Codex => ToolSource.Codex,
-                ToolFilterOption.Dsh => ToolSource.Dsh,
-                ToolFilterOption.ClaudeCode => ToolSource.ClaudeCode,
-                _ => null
-            };
-            ToolFilterChanged?.Invoke(tool);
-        };
-
-        _unitButton = new PillActionButton
-        {
-            Text = GetUnitLabel(initialUnitMode),
-            UseMonoFont = true
-        };
-        _unitButton.Click += (_, _) => UnitToggleRequested?.Invoke();
-        _toolTip.SetToolTip(_unitButton, "点击切换数值单位（万/亿 ↔ K/M/B）");
-
-        _refreshButton = new RefreshIconButton();
-        _refreshButton.Click += (_, _) =>
-        {
-            if (_refreshButton.Enabled)
-            {
-                RefreshRequested?.Invoke();
-            }
-        };
-        _toolTip.SetToolTip(_refreshButton, "立即刷新本地日志 (F5)");
-
         Controls.AddRange(
         [
-            _themeSelector,
-            _miniHudButton,
-            _minimizeButton,
-            _maximizeButton,
-            _closeButton,
-            _tabSelector,
             _rangeSelector,
             _toolSelector,
             _unitButton,
-            _refreshButton
+            _exportButton,
+            _overflowButton,
+            _refreshButton,
+            _minimizeButton,
+            _maximizeButton,
+            _closeButton
         ]);
 
-        // 柔和呼吸绿点计时器（仅在主窗口未最小化且呼吸点可见时精确重绘绿点局部区域）
+        UpdateDateButtonVisual(compact: false);
+        UpdateToolButtonVisual();
+
         _pulseTimer = new System.Windows.Forms.Timer { Interval = 120 };
         _pulseTimer.Tick += (_, _) =>
         {
@@ -253,46 +282,76 @@ public sealed class AppHeaderBar : Panel
     public void ApplyTheme()
     {
         BackColor = DarkPalette.HeaderBg;
-        _suppressEvents = true;
-        try
-        {
-            _themeSelector.SelectedValue = DarkPalette.CurrentSkin;
-        }
-        finally
-        {
-            _suppressEvents = false;
-        }
-
+        UpdateToolButtonVisual();
         LayoutChildren();
         Invalidate(true);
     }
 
-    public void SetRangeWithoutNotify(TimeRangePreset range)
+    public void ClosePopups()
     {
-        _suppressEvents = true;
-        try
-        {
-            _rangeSelector.SelectedValue = range;
-        }
-        finally
-        {
-            _suppressEvents = false;
-        }
+        _datePickerPopup.Close();
+        _toolMenu.Close();
+        _overflowMenu.Close();
     }
 
     public void SetTabWithoutNotify(DashboardTab tab)
     {
-        _suppressEvents = true;
-        try
+        if (_activeTab != tab)
         {
-            _tabSelector.SelectedValue = tab;
+            _activeTab = tab;
+            ClosePopups();
+            LayoutChildren();
+            Invalidate();
         }
-        finally
-        {
-            _suppressEvents = false;
-        }
+    }
 
-        SyncTabFilterVisibility();
+    public void SetDateSelectionWithoutNotify(DateRangeSelection selection)
+    {
+        _dateSelection = selection;
+        LayoutChildren();
+        Invalidate();
+    }
+
+    public void SetToolFilterWithoutNotify(ToolSource? tool)
+    {
+        _selectedTool = tool;
+        UpdateToolButtonVisual();
+        LayoutChildren();
+        Invalidate();
+    }
+
+    public void SetUnitModeWithoutNotify(TokenUnitMode mode)
+    {
+        _unitMode = mode;
+        _unitButton.Text = GetUnitLabel(mode);
+        LayoutChildren();
+        _unitButton.Invalidate();
+    }
+
+    public void SetMaximizedState(bool maximized)
+    {
+        _maximizeButton.IsMaximized = maximized;
+    }
+
+    public void SetRefreshing(bool refreshing)
+    {
+        _isRefreshing = refreshing;
+        _refreshButton.Enabled = !refreshing;
+        _refreshButton.IsSpinning = refreshing;
+        Invalidate();
+    }
+
+    public void UpdateRefreshStatus(
+        string statusText,
+        string refreshTooltip,
+        string? statusBadgeTooltip = null,
+        StatusBannerSeverity? issueSeverity = null)
+    {
+        _statusBadgeText = statusText;
+        _statusBadgeTooltip = string.IsNullOrWhiteSpace(statusBadgeTooltip) ? refreshTooltip : statusBadgeTooltip;
+        _statusIssueSeverity = issueSeverity;
+        _toolTip.SetToolTip(_refreshButton, refreshTooltip);
+        Invalidate();
     }
 
     public void SetCodexHealthBanner(string bannerText, Color? alertDotColor)
@@ -303,51 +362,176 @@ public sealed class AppHeaderBar : Panel
         _codexAlertColor = alertDotColor;
         if (changed)
         {
-            LayoutChildren();
-            _tabSelector.Invalidate();
             Invalidate();
         }
     }
 
-    private void SyncTabFilterVisibility()
+    private void OpenDatePickerPopup()
     {
-        bool isHealthTab = _tabSelector.SelectedValue == DashboardTab.ModelHealth;
-        bool showStatsFilters = !isHealthTab;
-        if (_rangeSelector.Visible != showStatsFilters) _rangeSelector.Visible = showStatsFilters;
-        if (_toolSelector.Visible != showStatsFilters) _toolSelector.Visible = showStatsFilters;
-        if (_unitButton.Visible != showStatsFilters) _unitButton.Visible = showStatsFilters;
+        if (_datePickerPopup.IsOpen)
+        {
+            _datePickerPopup.Close();
+            return;
+        }
+
+        _toolMenu.Close();
+        _overflowMenu.Close();
+        _rangeSelector.IsOpen = true;
+        DateOnly today = DateOnly.FromDateTime(DateTime.Today);
+        _datePickerPopup.ShowBelow(
+            _rangeSelector,
+            _dateSelection,
+            today,
+            onApplied: picked =>
+            {
+                _dateSelection = picked;
+                LayoutChildren();
+                DateRangeChanged?.Invoke(picked);
+            },
+            onClosed: () => _rangeSelector.IsOpen = false);
+    }
+
+    private void OpenToolFilterPopup()
+    {
+        if (_toolMenu.IsOpen)
+        {
+            _toolMenu.Close();
+            return;
+        }
+
+        _datePickerPopup.Close();
+        _overflowMenu.Close();
+
+        var items = new List<ThemedMenuItem>
+        {
+            new(
+                Label: "全部工具",
+                Subtitle: "合并展示本机全部 4 个 AI 编程来源",
+                Icon: PillIconKind.Filter,
+                IsChecked: _selectedTool is null,
+                OnClick: () => SelectToolFromMenu(null)),
+            ThemedMenuItem.Separator(),
+            BuildToolMenuItem(ToolSource.Antigravity, "Antigravity"),
+            BuildToolMenuItem(ToolSource.Codex, "Codex"),
+            BuildToolMenuItem(ToolSource.Dsh, "dsh / Magpie"),
+            BuildToolMenuItem(ToolSource.ClaudeCode, "Claude Code")
+        };
+
+        _toolSelector.IsOpen = true;
+        _toolMenu.ShowBelow(_toolSelector, items, alignRight: true, minWidthLogical: 186);
+    }
+
+    private ThemedMenuItem BuildToolMenuItem(ToolSource tool, string label)
+    {
+        return new ThemedMenuItem(
+            Label: label,
+            DotColor: DarkPalette.GetToolColor(tool),
+            IsChecked: _selectedTool == tool,
+            OnClick: () => SelectToolFromMenu(tool));
+    }
+
+    private void SelectToolFromMenu(ToolSource? tool)
+    {
+        if (_selectedTool == tool)
+        {
+            return;
+        }
+
+        _selectedTool = tool;
+        UpdateToolButtonVisual();
         LayoutChildren();
-        Invalidate();
+        ToolFilterChanged?.Invoke(tool);
     }
 
-    public void SetUnitModeWithoutNotify(TokenUnitMode mode)
+    private void OpenOverflowMenu()
     {
-        _unitButton.Text = GetUnitLabel(mode);
-        LayoutChildren();
-        _unitButton.Invalidate();
+        if (_overflowMenu.IsOpen)
+        {
+            _overflowMenu.Close();
+            return;
+        }
+
+        _datePickerPopup.Close();
+        _toolMenu.Close();
+
+        var items = new List<ThemedMenuItem>();
+        if (_overflowHasExport)
+        {
+            items.Add(new ThemedMenuItem(
+                Label: "导出报表...",
+                Subtitle: "导出当前筛选范围的 CSV 或 Excel",
+                Icon: PillIconKind.Download,
+                OnClick: () => ExportRequested?.Invoke()));
+        }
+
+        if (_overflowHasUnit)
+        {
+            string unitText = _unitMode == TokenUnitMode.Chinese ? "当前：万/亿（切换至 K/M/B）" : "当前：K/M/B（切换至 万/亿）";
+            items.Add(new ThemedMenuItem(
+                Label: "切换数值单位",
+                Subtitle: unitText,
+                Icon: PillIconKind.Overview,
+                OnClick: () => UnitToggleRequested?.Invoke()));
+        }
+
+        if (items.Count > 0)
+        {
+            items.Add(ThemedMenuItem.Separator());
+        }
+
+        items.Add(new ThemedMenuItem(
+            Label: "数据源诊断...",
+            Icon: PillIconKind.Diagnostics,
+            OnClick: () => DiagnosticsRequested?.Invoke()));
+        items.Add(new ThemedMenuItem(
+            Label: "偏好设置...",
+            Icon: PillIconKind.Settings,
+            OnClick: () => SettingsRequested?.Invoke()));
+
+        _overflowButton.IsOpen = true;
+        _overflowMenu.ShowBelow(_overflowButton, items, alignRight: true, minWidthLogical: 204);
     }
 
-    public void SetMiniHudActive(bool visible)
+    private void UpdateDateButtonVisual(bool compact)
     {
-        _miniHudButton.IsActive = visible;
+        DateOnly today = DateOnly.FromDateTime(DateTime.Today);
+        string fullLabel = _dateSelection.GetDisplayLabel(today);
+        string displayLabel = compact ? _dateSelection.GetCompactLabel(today) : fullLabel;
+
+        _rangeSelector.Text = displayLabel;
+        _rangeSelector.IsActive = _dateSelection.Kind == DateRangeKind.Custom;
+        _rangeSelector.MaxWidthLogical = compact ? 162 : 238;
+
+        string tip = $"时间范围：{fullLabel}\n点击选择预设区间或自定义起止自然日";
+        if (_activeTab == DashboardTab.Heatmap)
+        {
+            tip += "\n（热力图矩阵固定展示近 52 周，此范围用于下方 24 小时时段统计）";
+        }
+        _toolTip.SetToolTip(_rangeSelector, tip);
+        _rangeSelector.Invalidate();
     }
 
-    public void SetMaximizedState(bool maximized)
+    private void UpdateToolButtonVisual()
     {
-        _maximizeButton.IsMaximized = maximized;
-    }
+        if (_selectedTool is { } tool)
+        {
+            string name = DarkPalette.GetToolDisplayName(tool);
+            _toolSelector.Text = name;
+            _toolSelector.Icon = PillIconKind.None;
+            _toolSelector.LeadingDotColor = () => DarkPalette.GetToolColor(tool);
+            _toolSelector.IsActive = true;
+            _toolTip.SetToolTip(_toolSelector, $"当前工具筛选：{name}\n点击切换工具来源或恢复「全部工具」");
+        }
+        else
+        {
+            _toolSelector.Text = "全部工具";
+            _toolSelector.Icon = PillIconKind.Filter;
+            _toolSelector.LeadingDotColor = null;
+            _toolSelector.IsActive = false;
+            _toolTip.SetToolTip(_toolSelector, "当前工具筛选：全部工具\n点击可单独筛选 Antigravity、Codex、dsh 或 Claude Code");
+        }
 
-    public void SetRefreshing(bool refreshing)
-    {
-        _refreshButton.Enabled = !refreshing;
-        _refreshButton.IsSpinning = refreshing;
-    }
-
-    public void UpdateRefreshStatus(string statusText, string refreshTooltip)
-    {
-        _statusBadgeText = statusText;
-        _toolTip.SetToolTip(_refreshButton, refreshTooltip);
-        Invalidate();
+        _toolSelector.Invalidate();
     }
 
     protected override void OnResize(EventArgs e)
@@ -358,98 +542,211 @@ public sealed class AppHeaderBar : Panel
 
     public void LayoutChildren()
     {
-        int w = ClientSize.Width;
-        int h = ClientSize.Height;
-        if (w <= 0 || h <= 0)
+        if (_layingOut || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+        _layingOut = true;
+        try
         {
-            return;
+            ArrangeControls();
         }
+        finally
+        {
+            _layingOut = false;
+        }
+    }
 
+    private void ArrangeControls()
+    {
+        int w = ClientSize.Width;
+        int h = FirstRowHeight;
         int dpi = DeviceDpi;
-        int padX = DarkPalette.S(20f, dpi);
-        int row1Top = DarkPalette.S(10f, dpi);
-        int ctrlH1 = DarkPalette.S(28f, dpi);
-        int gap = DarkPalette.S(8f, dpi);
+        int padX = DarkPalette.S(16f, dpi);
+        int ctrlH = DarkPalette.S(30f, dpi);
+        int ctrlY = (h - ctrlH) / 2;
+        int gap = DarkPalette.S(6f, dpi);
 
-        // ===== 第 1 行右侧：窗口三键 | 分隔线 | 迷你悬浮窗 | 5 套主题胶囊 =====
+        // 1. 最右侧：窗口三键 + 竖向分隔线 + 刷新按钮（始终固定外露）
         int winBtnS = DarkPalette.S(26f, dpi);
         int winGap = DarkPalette.S(3f, dpi);
-        int winY = row1Top + (ctrlH1 - winBtnS) / 2;
+        int winY = (h - winBtnS) / 2;
 
+        _occupied = CapsuleInHeader();
+        var exclusion = _occupied.IsEmpty ? Rectangle.Empty : Rectangle.Inflate(_occupied, gap * 2, 0);
+        if (exclusion.Bottom <= ctrlY || exclusion.Top >= ctrlY + ctrlH)
+            exclusion = Rectangle.Empty;
+        int reserve = MeasureLeftTitleReserve(dpi, w, !exclusion.IsEmpty);
+        _titleInset = !exclusion.IsEmpty && exclusion.Left < reserve ? exclusion.Right : 0;
         int curRight = w - padX;
+        int chromeWidth = winBtnS * 3 + winGap * 2 + DarkPalette.S(16, dpi) + ctrlH;
+        if (exclusion.Right > curRight - chromeWidth && exclusion.Left < curRight && exclusion.Left > chromeWidth)
+            curRight = exclusion.Left;
         _closeButton.Bounds = new Rectangle(curRight - winBtnS, winY, winBtnS, winBtnS);
         curRight = _closeButton.Left - winGap;
         _maximizeButton.Bounds = new Rectangle(curRight - winBtnS, winY, winBtnS, winBtnS);
         curRight = _maximizeButton.Left - winGap;
         _minimizeButton.Bounds = new Rectangle(curRight - winBtnS, winY, winBtnS, winBtnS);
 
-        // 分隔线位置
         _dividerX = _minimizeButton.Left - DarkPalette.S(8f, dpi);
-        _dividerTop = row1Top + DarkPalette.S(5f, dpi);
-        _dividerBottom = row1Top + ctrlH1 - DarkPalette.S(5f, dpi);
+        _dividerTop = ctrlY + DarkPalette.S(5f, dpi);
+        _dividerBottom = ctrlY + ctrlH - DarkPalette.S(5f, dpi);
         curRight = _dividerX - DarkPalette.S(8f, dpi);
 
-        // 迷你悬浮窗按钮（极窄屏自动隐藏文字只留图标）
-        bool compactRow1 = w < DarkPalette.S(980f, dpi);
-        _miniHudButton.Text = compactRow1 ? "悬浮窗" : "迷你悬浮窗";
-        Size hudSize = _miniHudButton.GetPreferredButtonSize(ctrlH1);
-        _miniHudButton.Bounds = new Rectangle(curRight - hudSize.Width, row1Top, hudSize.Width, ctrlH1);
-        curRight = _miniHudButton.Left - gap;
+        _refreshButton.Bounds = new Rectangle(curRight - ctrlH, ctrlY, ctrlH, ctrlH);
+        curRight = _refreshButton.Left - gap;
 
-        // 5 套主题胶囊（根据窗口宽度自适应全名 / 短名 / 色点折叠）
-        if (w >= DarkPalette.S(1160f, dpi))
+        bool isHealthTab = _activeTab == DashboardTab.ModelHealth;
+        if (isHealthTab)
         {
-            _themeSelector.Density = PillDisplayDensity.Full;
+            _rangeSelector.Visible = false;
+            _toolSelector.Visible = false;
+            _unitButton.Visible = false;
+            _exportButton.Visible = false;
+            _overflowButton.Visible = false;
+            _overflowHasExport = false;
+            _overflowHasUnit = false;
+            if (Height != h) Height = h;
+            Invalidate();
+            return;
         }
-        else if (w >= DarkPalette.S(930f, dpi))
+
+        // 2. 预留左侧页面标题与最小状态区，防止筛选区在窄屏时压盖页面标题
+        int minLeftReserve = reserve + _titleInset;
+
+        bool compactDate = w < DarkPalette.S(exclusion.IsEmpty ? 880 : 1080, dpi);
+        UpdateDateButtonVisual(compactDate);
+
+        Size rangeSz = _rangeSelector.GetPreferredButtonSize(ctrlH);
+        Size toolSz = _toolSelector.GetPreferredButtonSize(ctrlH);
+        Size unitSz = _unitButton.GetPreferredButtonSize(ctrlH);
+        int unitW = Math.Max(DarkPalette.S(54f, dpi), unitSz.Width);
+        Size exportSz = _exportButton.GetPreferredButtonSize(ctrlH);
+        int overflowW = ctrlH;
+
+        int needAll = rangeSz.Width + gap + toolSz.Width + gap + unitW + gap + exportSz.Width;
+        int needNoExport = rangeSz.Width + gap + toolSz.Width + gap + unitW + gap + overflowW;
+
+        // 找到一个能容纳完整筛选组的连续区段。选较宽的一侧，尽量保留单位与导出。
+        int requiredHeight = h;
+        if (!exclusion.IsEmpty)
         {
-            _themeSelector.Density = PillDisplayDensity.Short;
+            int minimum = rangeSz.Width + toolSz.Width + overflowW + 2 * gap;
+            int before = Math.Min(curRight, exclusion.Left) - minLeftReserve;
+            int after = curRight - Math.Max(minLeftReserve, exclusion.Right);
+            if (after >= needAll || (after >= minimum && after >= before))
+            {
+                minLeftReserve = Math.Max(minLeftReserve, exclusion.Right);
+            }
+            else if (before >= minimum)
+            {
+                curRight = Math.Min(curRight, exclusion.Left);
+            }
+            else
+            {
+                // 窄窗中间放着悬浮窗时，给筛选器单独一行。原来的按钮和点击区域一起移动。
+                minLeftReserve = padX;
+                curRight = w - padX;
+                ctrlY = Math.Max(h, exclusion.Bottom + gap);
+                if (ctrlY > h + ctrlH)
+                {
+                    // 悬浮窗临时展开，第二行优先利用它两侧的空位。
+                    int leftSpace = exclusion.Left - padX;
+                    int rightSpace = w - padX - exclusion.Right;
+                    if (Math.Max(leftSpace, rightSpace) >= minimum)
+                    {
+                        ctrlY = h;
+                        if (leftSpace > rightSpace) curRight = exclusion.Left;
+                        else minLeftReserve = exclusion.Right;
+                    }
+                }
+                requiredHeight = ctrlY + ctrlH + DarkPalette.S(10, dpi);
+            }
+        }
+        if (Height != requiredHeight) Height = requiredHeight;
+        int availRightW = Math.Max(120, curRight - minLeftReserve);
+
+        bool showExport;
+        bool showUnit;
+        bool showOverflow;
+
+        if (needAll <= availRightW)
+        {
+            showExport = true;
+            showUnit = true;
+            showOverflow = false;
+        }
+        else if (needNoExport <= availRightW)
+        {
+            showExport = false;
+            showUnit = true;
+            showOverflow = true;
         }
         else
         {
-            _themeSelector.Density = PillDisplayDensity.CompactDots;
+            showExport = false;
+            showUnit = false;
+            showOverflow = true;
         }
 
-        Size themeSize = _themeSelector.GetPreferredBarSize(ctrlH1);
-        int themeMinLeft = padX + DarkPalette.S(210f, dpi);
-        int themeX = Math.Max(themeMinLeft, curRight - themeSize.Width);
-        _themeSelector.Bounds = new Rectangle(themeX, row1Top, Math.Max(40, curRight - themeX), ctrlH1);
+        _overflowHasExport = !showExport;
+        _overflowHasUnit = !showUnit;
 
-        // ===== 第 2 行：左侧 5 导航页签 | 右侧时间范围 + 工具筛选 + 单位 + 刷新（体检页自动切换轻量状态胶囊） =====
-        int row2Top = DarkPalette.S(50f, dpi);
-        int ctrlH2 = DarkPalette.S(32f, dpi);
-        bool isHealthTab = _tabSelector.SelectedValue == DashboardTab.ModelHealth;
-        bool compactRow2 = w < DarkPalette.S(1050f, dpi);
-
-        _tabSelector.Density = compactRow2 ? PillDisplayDensity.Short : PillDisplayDensity.Full;
-        _tabSelector.HorizontalItemPadPx = compactRow2 ? 6.5f : 10.6f;
-        Size tabSize = _tabSelector.GetPreferredBarSize(ctrlH2);
-        _tabSelector.Bounds = new Rectangle(padX, row2Top, tabSize.Width, ctrlH2);
-
-        int r2Right = w - padX;
-        int refreshS = ctrlH2;
-        _refreshButton.Bounds = new Rectangle(r2Right - refreshS, row2Top, refreshS, ctrlH2);
-        r2Right = _refreshButton.Left - DarkPalette.S(6f, dpi);
-
-        if (!isHealthTab)
+        if (showOverflow)
         {
-            Size unitSize = _unitButton.GetPreferredButtonSize(ctrlH2);
-            int unitW = Math.Max(DarkPalette.S(54f, dpi), unitSize.Width);
-            _unitButton.Bounds = new Rectangle(r2Right - unitW, row2Top, unitW, ctrlH2);
-            r2Right = _unitButton.Left - DarkPalette.S(6f, dpi);
-
-            _toolSelector.Density = compactRow2 ? PillDisplayDensity.Short : PillDisplayDensity.Full;
-            _toolSelector.HorizontalItemPadPx = compactRow2 ? 6.5f : 8.2f;
-            Size toolSize = _toolSelector.GetPreferredBarSize(ctrlH2);
-            _toolSelector.Bounds = new Rectangle(r2Right - toolSize.Width, row2Top, toolSize.Width, ctrlH2);
-            r2Right = _toolSelector.Left - DarkPalette.S(6f, dpi);
-
-            _rangeSelector.Density = compactRow2 ? PillDisplayDensity.Short : PillDisplayDensity.Full;
-            _rangeSelector.HorizontalItemPadPx = compactRow2 ? 6.5f : 8.8f;
-            Size rangeSize = _rangeSelector.GetPreferredBarSize(ctrlH2);
-            int rangeX = Math.Max(_tabSelector.Right + DarkPalette.S(8f, dpi), r2Right - rangeSize.Width);
-            _rangeSelector.Bounds = new Rectangle(rangeX, row2Top, Math.Max(60, r2Right - rangeX), ctrlH2);
+            _overflowButton.Visible = true;
+            _overflowButton.Bounds = new Rectangle(curRight - overflowW, ctrlY, overflowW, ctrlH);
+            curRight = _overflowButton.Left - gap;
         }
+        else
+        {
+            _overflowButton.Visible = false;
+        }
+
+        if (showExport)
+        {
+            _exportButton.Visible = true;
+            _exportButton.Bounds = new Rectangle(curRight - exportSz.Width, ctrlY, exportSz.Width, ctrlH);
+            curRight = _exportButton.Left - gap;
+        }
+        else
+        {
+            _exportButton.Visible = false;
+        }
+
+        if (showUnit)
+        {
+            _unitButton.Visible = true;
+            _unitButton.Bounds = new Rectangle(curRight - unitW, ctrlY, unitW, ctrlH);
+            curRight = _unitButton.Left - gap;
+        }
+        else
+        {
+            _unitButton.Visible = false;
+        }
+
+        _toolSelector.Visible = true;
+        int toolW = toolSz.Width;
+        _toolSelector.Bounds = new Rectangle(curRight - toolW, ctrlY, toolW, ctrlH);
+        curRight = _toolSelector.Left - gap;
+
+        _rangeSelector.Visible = true;
+        int maxRangeW = Math.Max(DarkPalette.S(78f, dpi), curRight - minLeftReserve);
+        int rangeW = Math.Min(rangeSz.Width, maxRangeW);
+        _rangeSelector.Bounds = new Rectangle(curRight - rangeW, ctrlY, rangeW, ctrlH);
+
+        Invalidate();
+    }
+
+    private int MeasureLeftTitleReserve(int dpi, int headerWidth, bool avoidCapsule)
+    {
+        string title = GetTabTitle(_activeTab);
+        using var bmp = new Bitmap(1, 1);
+        using var g = Graphics.FromImage(bmp);
+        using var titleFont = DarkPalette.CreateUiPixelFont(16f, dpi, FontStyle.Bold);
+        float titleW = g.MeasureString(title, titleFont, 220, StringFormat.GenericTypographic).Width;
+        float padLeft = DarkPalette.Sf(18f, dpi);
+        // 宽屏为状态胶囊留足空间，窄屏至少保障标题清晰完整 + 紧凑状态徽章
+        float badgeMin = avoidCapsule || headerWidth < DarkPalette.S(820f, dpi)
+            ? DarkPalette.Sf(38f, dpi) : DarkPalette.Sf(118f, dpi);
+        return (int)Math.Ceiling(padLeft + titleW + DarkPalette.Sf(12f, dpi) + badgeMin);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -458,7 +755,6 @@ public sealed class AppHeaderBar : Panel
         DarkPalette.ConfigureHighQuality(g);
         int dpi = DeviceDpi;
 
-        // 顶栏底色与底部细腻分隔线
         using (var bg = new SolidBrush(DarkPalette.HeaderBg))
         {
             g.FillRectangle(bg, ClientRectangle);
@@ -469,152 +765,75 @@ public sealed class AppHeaderBar : Panel
             g.DrawLine(bottomLine, 0, Height - 1, Width, Height - 1);
         }
 
-        // 右上窗口控制键左侧竖线
         if (_dividerX > 0)
         {
             using var sepPen = new Pen(DarkPalette.Border, 1f);
             g.DrawLine(sepPen, _dividerX, _dividerTop, _dividerX, _dividerBottom);
         }
 
-        // ===== 第 1 行左侧品牌区 =====
-        float padX = DarkPalette.Sf(20f, dpi);
-        float row1Y = DarkPalette.Sf(10f, dpi);
-        float ctrlH = DarkPalette.Sf(28f, dpi);
-        float maxBrandRight = _themeSelector.Left - DarkPalette.Sf(12f, dpi);
-
-        // 1. 渐变圆角 Logo
-        float logoS = DarkPalette.Sf(28f, dpi);
-        var logoRect = new RectangleF(padX, row1Y + (ctrlH - logoS) * 0.5f, logoS, logoS);
-        DarkPalette.PaintAppLogo(g, logoRect, dpi);
-
-        float curX = logoRect.Right + DarkPalette.Sf(10f, dpi);
-
-        // 2. 品牌名 Tokra
-        using var brandFont = DarkPalette.CreateUiPixelFont(14.8f, dpi, FontStyle.Bold);
-        using var brandBrush = new SolidBrush(DarkPalette.TextPrimary);
+        // 左侧：页面标题
+        float padX = DarkPalette.Sf(18f, dpi) + _titleInset;
+        string title = GetTabTitle(_activeTab);
+        using var titleFont = DarkPalette.CreateUiPixelFont(16f, dpi, FontStyle.Bold);
+        using var titleBrush = new SolidBrush(DarkPalette.TextPrimary);
         using var sfL = new StringFormat(StringFormat.GenericTypographic)
         {
             Alignment = StringAlignment.Near,
             LineAlignment = StringAlignment.Center,
             FormatFlags = StringFormatFlags.NoWrap
         };
-        const string brandText = "Tokra";
-        float brandW = g.MeasureString(brandText, brandFont, 240, StringFormat.GenericTypographic).Width;
-        g.DrawString(brandText, brandFont, brandBrush, new RectangleF(curX, row1Y, brandW + 4f, ctrlH), sfL);
-        curX += brandW + DarkPalette.Sf(6f, dpi);
+        float titleW = g.MeasureString(title, titleFont, 240, StringFormat.GenericTypographic).Width;
+        g.DrawString(title, titleFont, titleBrush, new RectangleF(padX, 0f, titleW + 4f, FirstRowHeight), sfL);
 
-        // 3. Pro 蓝色徽章
-        using var proFont = DarkPalette.CreateUiPixelFont(10.2f, dpi, FontStyle.Bold);
-        float proW = g.MeasureString("Pro", proFont, 80, StringFormat.GenericTypographic).Width + DarkPalette.Sf(11f, dpi);
-        float proH = DarkPalette.Sf(18f, dpi);
-        var proRect = new RectangleF(curX, row1Y + (ctrlH - proH) * 0.5f, proW, proH);
-        using (var proBg = new SolidBrush(DarkPalette.PillActiveBg))
-        using (var proFg = new SolidBrush(DarkPalette.PillActiveText))
-        using (var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-        {
-            DarkPalette.FillRoundedRect(g, proBg, proRect, DarkPalette.Sf(4.5f, dpi));
-            g.DrawString("Pro", proFont, proFg, proRect, sfC);
-        }
-        curX = proRect.Right + DarkPalette.Sf(10f, dpi);
+        // 右侧最左控件边界（防止状态胶囊与筛选器碰撞）
+        int rightBlockLeft = _activeTab == DashboardTab.ModelHealth || _rangeSelector.Top >= FirstRowHeight
+            ? _refreshButton.Left
+            : (_rangeSelector.Visible ? _rangeSelector.Left : _refreshButton.Left);
 
-        // 4. LOCAL · 0 TELEMETRY 呼吸绿点胶囊（空间足够时显示）
-        const string localText = "LOCAL · 0 TELEMETRY";
-        using var pillFont = DarkPalette.CreateUiPixelFont(9.7f, dpi, FontStyle.Bold);
-        float localTextW = g.MeasureString(localText, pillFont, 240, StringFormat.GenericTypographic).Width;
-        float dotD = DarkPalette.Sf(6f, dpi);
-        float localPillW = DarkPalette.Sf(20f, dpi) + dotD + localTextW;
-        if (curX + localPillW <= maxBrandRight)
+        float curX = padX + titleW + DarkPalette.Sf(12f, dpi);
+        float maxStatusRight = rightBlockLeft - DarkPalette.Sf(12f, dpi);
+        if (!_occupied.IsEmpty && _occupied.Left > curX)
+            maxStatusRight = Math.Min(maxStatusRight, _occupied.Left - DarkPalette.Sf(10, dpi));
+
+        // 模型体检页：右侧展示通道与模型目录摘要胶囊
+        if (_activeTab == DashboardTab.ModelHealth && !string.IsNullOrWhiteSpace(_codexHealthBannerText))
         {
-            float pillH = DarkPalette.Sf(21f, dpi);
-            var localRect = new RectangleF(curX, row1Y + (ctrlH - pillH) * 0.5f, localPillW, pillH);
-            using (var bg = new SolidBrush(DarkPalette.SubtleBg))
-            using (var bd = new Pen(DarkPalette.Border, 1f))
+            float availRight = _refreshButton.Left - DarkPalette.Sf(10f, dpi);
+            float availLeft = curX + DarkPalette.Sf(10f, dpi);
+            if (!_occupied.IsEmpty && _occupied.Right > availLeft && _occupied.Left < availRight)
             {
-                DarkPalette.FillRoundedRect(g, bg, localRect, pillH * 0.5f);
-                DarkPalette.DrawRoundedRect(g, bd, localRect, pillH * 0.5f);
+                float buffer = DarkPalette.Sf(10, dpi);
+                if (availRight - _occupied.Right > _occupied.Left - availLeft)
+                    availLeft = _occupied.Right + buffer;
+                else
+                    availRight = _occupied.Left - buffer;
             }
-
-            float pulse = (float)((Math.Sin(_pulsePhase) + 1.0) * 0.5);
-            int alpha = 135 + (int)(pulse * 120);
-            float dx = localRect.X + DarkPalette.Sf(8f, dpi);
-            float dy = localRect.Y + (pillH - dotD) * 0.5f;
-            float haloPad = DarkPalette.Sf(2f, dpi);
-            float hD = dotD + haloPad * 2f;
-            _pulseInvalidateRect = Rectangle.Ceiling(new RectangleF(
-                dx - haloPad - 2f,
-                dy - haloPad - 2f,
-                hD + 4f,
-                hD + 4f));
-            using (var halo = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.LiveGreen, (int)(35 + pulse * 45))))
+            float maxBannerW = Math.Max(0f, availRight - availLeft);
+            if (maxBannerW >= DarkPalette.Sf(120f, dpi))
             {
-                g.FillEllipse(halo, dx - haloPad, dy - haloPad, hD, hD);
-            }
-            using (var dot = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.LiveGreen, alpha)))
-            {
-                g.FillEllipse(dot, dx, dy, dotD, dotD);
-            }
-
-            using var localBrush = new SolidBrush(DarkPalette.LiveGreen);
-            g.DrawString(localText, pillFont, localBrush, new RectangleF(dx + dotD + DarkPalette.Sf(5.5f, dpi), localRect.Y, localTextW + 4f, pillH), sfL);
-            curX = localRect.Right + DarkPalette.Sf(8f, dpi);
-        }
-        else
-        {
-            _pulseInvalidateRect = Rectangle.Empty;
-        }
-
-        // 5. 实时速率/本地状态琥珀徽章（空间足够时显示）
-        if (!string.IsNullOrWhiteSpace(_statusBadgeText))
-        {
-            string badgeStr = "⚡  " + _statusBadgeText;
-            using var statusFont = DarkPalette.CreateUiPixelFont(10.3f, dpi, FontStyle.Bold);
-            float stW = g.MeasureString(badgeStr, statusFont, 260, StringFormat.GenericTypographic).Width + DarkPalette.Sf(18f, dpi);
-            if (curX + stW <= maxBrandRight)
-            {
-                float pillH = DarkPalette.Sf(21f, dpi);
-                var stRect = new RectangleF(curX, row1Y + (ctrlH - pillH) * 0.5f, stW, pillH);
-                Color amber = DarkPalette.WarningAmber;
-                using var bg = new SolidBrush(DarkPalette.WithAlpha(amber, DarkPalette.Current.IsLight ? 24 : 28));
-                using var bd = new Pen(DarkPalette.WithAlpha(amber, DarkPalette.Current.IsLight ? 85 : 75), 1f);
-                using var fg = new SolidBrush(amber);
-                using var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                DarkPalette.FillRoundedRect(g, bg, stRect, pillH * 0.5f);
-                DarkPalette.DrawRoundedRect(g, bd, stRect, pillH * 0.5f);
-                g.DrawString(badgeStr, statusFont, fg, stRect, sfC);
-            }
-        }
-
-        // ===== 第 2 行右侧（仅在「模型体检」页签时绘制专属环境摘要胶囊） =====
-        if (_tabSelector.SelectedValue == DashboardTab.ModelHealth && !string.IsNullOrWhiteSpace(_codexHealthBannerText))
-        {
-            float row2Y = DarkPalette.Sf(50f, dpi);
-            float ctrlH2 = DarkPalette.Sf(32f, dpi);
-            float availLeft = _tabSelector.Right + DarkPalette.Sf(12f, dpi);
-            float availRight = _refreshButton.Left - DarkPalette.Sf(8f, dpi);
-            float availW = availRight - availLeft;
-            if (availW >= DarkPalette.Sf(110f, dpi))
-            {
-                using var bFont = DarkPalette.CreateUiPixelFont(10.3f, dpi, FontStyle.Bold);
+                using var bFont = DarkPalette.CreateUiPixelFont(10.5f, dpi, FontStyle.Bold);
                 using var sfNoWrap = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap };
                 float textW = g.MeasureString(_codexHealthBannerText, bFont, PointF.Empty, sfNoWrap).Width;
-                float bannerDotD = DarkPalette.Sf(6.5f, dpi);
-                float pillW = Math.Min(availW, textW + bannerDotD + DarkPalette.Sf(24f, dpi));
-                float pillH = DarkPalette.Sf(26f, dpi);
-                var pillRect = new RectangleF(availRight - pillW, row2Y + (ctrlH2 - pillH) * 0.5f, pillW, pillH);
+                float dotD = DarkPalette.Sf(6.8f, dpi);
+                float preferred = textW + dotD + DarkPalette.Sf(24f, dpi);
+                float pillW = Math.Min(maxBannerW, preferred);
+                float pillH = DarkPalette.Sf(28f, dpi);
+                var pillRect = new RectangleF(availRight - pillW, (FirstRowHeight - pillH) * 0.5f, pillW, pillH);
 
                 Color dotCol = _codexAlertColor ?? DarkPalette.ToolCodex;
                 using (var bg = new SolidBrush(DarkPalette.SubtleBg))
                 using (var bd = new Pen(DarkPalette.Border, 1f))
                 {
-                    DarkPalette.FillRoundedRect(g, bg, pillRect, DarkPalette.Sf(DarkPalette.ControlRadius, dpi));
-                    DarkPalette.DrawRoundedRect(g, bd, pillRect, DarkPalette.Sf(DarkPalette.ControlRadius, dpi));
+                    float r = DarkPalette.Sf(DarkPalette.ControlRadius, dpi);
+                    DarkPalette.FillRoundedRect(g, bg, pillRect, r);
+                    DarkPalette.DrawRoundedRect(g, bd, pillRect, r);
                 }
 
                 float dx = pillRect.X + DarkPalette.Sf(9f, dpi);
-                float dy = pillRect.Y + (pillH - bannerDotD) * 0.5f;
+                float dy = pillRect.Y + (pillH - dotD) * 0.5f;
                 using (var db = new SolidBrush(dotCol))
                 {
-                    g.FillEllipse(db, dx, dy, bannerDotD, bannerDotD);
+                    g.FillEllipse(db, dx, dy, dotD, dotD);
                 }
 
                 using var fg = new SolidBrush(DarkPalette.TextSecondary);
@@ -625,8 +844,173 @@ public sealed class AppHeaderBar : Panel
                     Trimming = StringTrimming.EllipsisCharacter,
                     FormatFlags = StringFormatFlags.NoWrap
                 };
-                g.DrawString(_codexHealthBannerText, bFont, fg, new RectangleF(dx + bannerDotD + DarkPalette.Sf(6f, dpi), pillRect.Y, Math.Max(20f, pillRect.Right - (dx + bannerDotD + DarkPalette.Sf(12f, dpi))), pillH), sfClip);
+                g.DrawString(
+                    _codexHealthBannerText,
+                    bFont,
+                    fg,
+                    new RectangleF(dx + dotD + DarkPalette.Sf(6f, dpi), pillRect.Y, Math.Max(20f, pillRect.Right - (dx + dotD + DarkPalette.Sf(12f, dpi))), pillH),
+                    sfClip);
+
+                maxStatusRight = Math.Min(maxStatusRight, pillRect.Left - DarkPalette.Sf(10f, dpi));
             }
+        }
+
+        // 实时速率 / 刷新状态脉冲胶囊（可点击）
+        PaintStatusPulseCapsule(g, curX, maxStatusRight, dpi);
+    }
+
+    private void PaintStatusPulseCapsule(Graphics g, float leftX, float maxRightX, int dpi)
+    {
+        float availW = maxRightX - leftX;
+        if (availW < DarkPalette.Sf(26f, dpi))
+        {
+            _statusBadgeRect = RectangleF.Empty;
+            _pulseInvalidateRect = Rectangle.Empty;
+            return;
+        }
+
+        string displayText = _isRefreshing
+            ? "同步中..."
+            : string.IsNullOrWhiteSpace(_statusBadgeText) ? "就绪" : _statusBadgeText;
+
+        Color dotColor = _isRefreshing
+            ? DarkPalette.Accent
+            : _statusIssueSeverity switch
+            {
+                StatusBannerSeverity.Danger => DarkPalette.DangerRed,
+                StatusBannerSeverity.Warning => DarkPalette.WarningAmber,
+                _ => DarkPalette.LiveGreen
+            };
+
+        bool hasIssue = !_isRefreshing && _statusIssueSeverity.HasValue;
+        bool dotOnly = availW < DarkPalette.Sf(78f, dpi);
+
+        using var pillFont = DarkPalette.CreateUiPixelFont(12f, dpi, hasIssue ? FontStyle.Bold : FontStyle.Regular);
+        float dotD = DarkPalette.Sf(6.2f, dpi);
+        float pillH = DarkPalette.Sf(24f, dpi);
+        float pillW;
+        if (dotOnly)
+        {
+            pillW = DarkPalette.Sf(24f, dpi);
+        }
+        else
+        {
+            float textW = g.MeasureString(displayText, pillFont, 260, StringFormat.GenericTypographic).Width;
+            pillW = Math.Min(availW, DarkPalette.Sf(18f, dpi) + dotD + DarkPalette.Sf(6f, dpi) + textW);
+        }
+
+        var rect = new RectangleF(leftX, (FirstRowHeight - pillH) * 0.5f, pillW, pillH);
+        _statusBadgeRect = rect;
+
+        Color bgFill = hasIssue
+            ? DarkPalette.WithAlpha(dotColor, _statusBadgeHovered ? 42 : (DarkPalette.Current.IsLight ? 24 : 28))
+            : (_statusBadgeHovered ? DarkPalette.SubtleHover : DarkPalette.SubtleBg);
+        Color bdCol = hasIssue
+            ? DarkPalette.WithAlpha(dotColor, _statusBadgeHovered ? 185 : 115)
+            : (_statusBadgeHovered ? DarkPalette.BorderHover : DarkPalette.Border);
+
+        float rad = DarkPalette.Current.ShowHudCorners ? DarkPalette.Sf(3f, dpi) : pillH * 0.5f;
+        using (var bg = new SolidBrush(bgFill))
+        using (var bd = new Pen(bdCol, 1f))
+        {
+            DarkPalette.FillRoundedRect(g, bg, rect, rad);
+            DarkPalette.DrawRoundedRect(g, bd, rect, rad);
+        }
+
+        // 呼吸脉冲点
+        float pulse = (float)((Math.Sin(_pulsePhase) + 1.0) * 0.5);
+        int dotAlpha = 150 + (int)(pulse * 105);
+        float dx = dotOnly ? (rect.X + (rect.Width - dotD) * 0.5f) : (rect.X + DarkPalette.Sf(8.5f, dpi));
+        float dy = rect.Y + (pillH - dotD) * 0.5f;
+        float haloPad = DarkPalette.Sf(2.2f, dpi);
+        float haloD = dotD + haloPad * 2f;
+
+        _pulseInvalidateRect = Rectangle.Ceiling(new RectangleF(dx - haloPad - 2f, dy - haloPad - 2f, haloD + 4f, haloD + 4f));
+
+        using (var halo = new SolidBrush(DarkPalette.WithAlpha(dotColor, (int)(32 + pulse * 48))))
+        {
+            g.FillEllipse(halo, dx - haloPad, dy - haloPad, haloD, haloD);
+        }
+        using (var dot = new SolidBrush(DarkPalette.WithAlpha(dotColor, dotAlpha)))
+        {
+            g.FillEllipse(dot, dx, dy, dotD, dotD);
+        }
+
+        if (!dotOnly)
+        {
+            Color textCol = hasIssue
+                ? (DarkPalette.Current.IsLight ? DarkPalette.TextPrimary : dotColor)
+                : (_statusBadgeHovered ? DarkPalette.TextPrimary : DarkPalette.TextSecondary);
+            using var tb = new SolidBrush(textCol);
+            using var sfClip = new StringFormat(StringFormat.GenericTypographic)
+            {
+                Alignment = StringAlignment.Near,
+                LineAlignment = StringAlignment.Center,
+                Trimming = StringTrimming.EllipsisCharacter,
+                FormatFlags = StringFormatFlags.NoWrap
+            };
+            float tx = dx + dotD + DarkPalette.Sf(6f, dpi);
+            g.DrawString(displayText, pillFont, tb, new RectangleF(tx, rect.Y, Math.Max(12f, rect.Right - DarkPalette.Sf(8f, dpi) - tx), pillH), sfClip);
+        }
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        bool overBadge = !_statusBadgeRect.IsEmpty && _statusBadgeRect.Contains(e.Location);
+        if (overBadge != _statusBadgeHovered)
+        {
+            _statusBadgeHovered = overBadge;
+            Cursor = overBadge ? Cursors.Hand : Cursors.Default;
+            Invalidate(Rectangle.Inflate(Rectangle.Ceiling(_statusBadgeRect), 2, 2));
+        }
+
+        if (overBadge && !_showingStatusTip)
+        {
+            _showingStatusTip = true;
+            _toolTip.SetToolTip(this, _statusBadgeTooltip);
+        }
+        else if (!overBadge && _showingStatusTip)
+        {
+            _showingStatusTip = false;
+            _toolTip.SetToolTip(this, string.Empty);
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_statusBadgeHovered || _showingStatusTip)
+        {
+            _statusBadgeHovered = false;
+            _showingStatusTip = false;
+            Cursor = Cursors.Default;
+            _toolTip.SetToolTip(this, string.Empty);
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left)
+        {
+            return;
+        }
+
+        if (!_statusBadgeRect.IsEmpty && _statusBadgeRect.Contains(e.Location))
+        {
+            StatusBadgeClicked?.Invoke();
+            return;
+        }
+
+        if (e.Clicks >= 2)
+        {
+            TitleBarDoubleClicked?.Invoke();
+        }
+        else
+        {
+            TitleBarDragRequested?.Invoke();
         }
     }
 
@@ -640,52 +1024,31 @@ public sealed class AppHeaderBar : Panel
         base.WndProc(ref m);
     }
 
-    protected override void OnMouseDown(MouseEventArgs e)
-    {
-        base.OnMouseDown(e);
-        if (e.Button == MouseButtons.Left)
-        {
-            if (e.Clicks >= 2)
-            {
-                TitleBarDoubleClicked?.Invoke();
-            }
-            else
-            {
-                TitleBarDragRequested?.Invoke();
-            }
-        }
-    }
-
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
             _pulseTimer.Stop();
+            DetachCapsule();
             _pulseTimer.Dispose();
+            _datePickerPopup.Dispose();
+            _toolMenu.Dispose();
+            _overflowMenu.Dispose();
         }
 
         base.Dispose(disposing);
     }
 
-    private static string GetShortThemeLabel(AppThemeSkin skin) => skin switch
+    private static string GetTabTitle(DashboardTab tab) => tab switch
     {
-        AppThemeSkin.Obsidian => "曜石",
-        AppThemeSkin.Terminal => "终端",
-        AppThemeSkin.Paper => "晨纸",
-        AppThemeSkin.SlateMist => "青雾",
-        AppThemeSkin.WarmSand => "暖沙",
-        _ => skin.ToString()
+        DashboardTab.Overview => "总览",
+        DashboardTab.Heatmap => "热力图",
+        DashboardTab.Projects => "项目与会话",
+        DashboardTab.Share => "算力战绩卡",
+        DashboardTab.ModelHealth => "模型体检",
+        _ => "总览"
     };
 
     private static string GetUnitLabel(TokenUnitMode mode) =>
         mode == TokenUnitMode.Chinese ? "万/亿" : "K/M/B";
-
-    private enum ToolFilterOption
-    {
-        All,
-        Antigravity,
-        Codex,
-        Dsh,
-        ClaudeCode
-    }
 }

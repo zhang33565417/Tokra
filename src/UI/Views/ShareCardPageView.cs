@@ -4,7 +4,10 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Tokra.Models;
@@ -29,7 +32,7 @@ public enum SharePosterStyle
 /// - 倾斜态基于 1x 预乘像素做透视变换和圆角抗锯齿。
 /// - 100% 绑定当前时间范围与工具筛选的真实本地统计，支持复制摘要与 2 倍高清 PNG 导出。
 /// </summary>
-public sealed class ShareCardPageView : Panel
+public sealed partial class ShareCardPageView : Panel
 {
     private const float StagePaddingLogicalPx = 26f;
     private const float MaxTiltDeg = 7.5f;
@@ -44,17 +47,22 @@ public sealed class ShareCardPageView : Panel
     private readonly FloatingToastPopup _toastPopup;
 
     private readonly System.Windows.Forms.Timer _animTimer;
+    private ShareCardFrameClock? _frameClock;
+    private bool AnimationRunning => _frameClock != null || _animTimer.Enabled;
     private readonly System.Windows.Forms.Timer _idleWarmupTimer;
     private readonly Stopwatch _flowClock = new();
     private long _lastClockTicks;
 
     private TokenSnapshot? _snapshot;
     private TokenUnitMode _unitMode = TokenUnitMode.Chinese;
-    private SharePosterStyle _posterStyle = SharePosterStyle.Cyber;
+    private string? _rangeDisplayLabel;
+    private SharePosterStyle _posterStyle = SharePosterStyle.Gold;
 
     // 舞台与卡片区域（位于当前 ShareCardPageView 本地坐标系，零额外子 HWND）
     private Rectangle _stageBounds;
     private RectangleF _cardRect;
+    private RectangleF _previewRect;
+    private int _previewTop;
 
     // 3D 倾斜与四周流光动画状态
     private bool _hovered;
@@ -102,6 +110,9 @@ public sealed class ShareCardPageView : Panel
     private int _warpH;
     private int _warpDirtyMinY;
     private int _warpDirtyMaxY = -1;
+    private readonly record struct WarpKey(CachedSkinBuffers Skin, RectangleF Card, Rectangle Stage,
+        PointF Mouse, float Rx, float Ry, float Sheen);
+    private WarpKey? _lastWarp;
 
     private Form? _hookedForm;
 
@@ -232,6 +243,7 @@ public sealed class ShareCardPageView : Panel
         string TopModel,
         Color TopModelToolCol,
         int StreakDays,
+        string StreakLabel,
         long DshTokens,
         long CodexTokens,
         long AgyTokens,
@@ -258,20 +270,20 @@ public sealed class ShareCardPageView : Panel
             _posterStyle,
             sharedToolTip)
         {
-            FontLogicalPx = 10.6f,
+            FontLogicalPx = 12f,
             HorizontalItemPadPx = 9.5f
         };
         _styleBar.SelectionChanged += style =>
         {
             _posterStyle = style;
-            if (Visible && _cardRect.Width > 10f && _cardRect.Height > 10f)
+            if (Visible && _previewRect.Width > 10f && _previewRect.Height > 10f)
             {
                 int dpi = ResolveEffectiveDpi();
-                CachedSkinBuffers skin = EnsureSkin1xSync(style, _cardRect, dpi);
+                CachedSkinBuffers skin = EnsureSkin1xSync(style, _previewRect, dpi);
                 EnsureCometCache(style, dpi);
                 if (_stageBounds.Width > 2 && _stageBounds.Height > 2)
                 {
-                    EnsureStaticStage1x(skin, style, _stageBounds, _cardRect, dpi);
+                    EnsureStaticStage1x(skin, style, _stageBounds, _previewRect, dpi);
                 }
             }
 
@@ -286,7 +298,9 @@ public sealed class ShareCardPageView : Panel
         _exportPngButton.Click += (_, _) => ExportPosterPng();
         sharedToolTip.SetToolTip(_exportPngButton, "将战绩海报以 2 倍高清 PNG 导出到本地");
 
-        Controls.AddRange([_styleBar, _copyButton, _exportPngButton]);
+        WireCharacterControls(sharedToolTip);
+        Controls.AddRange([_styleBar, _copyButton, _exportPngButton, _characterBar, _pauseButton, _cycleButton,
+            _automaticButton, _plainButton, _meter]);
 
         _toastPopup = new FloatingToastPopup();
 
@@ -307,8 +321,9 @@ public sealed class ShareCardPageView : Panel
     public void SetTiltPreviewForCapture(float? normX, float? normY)
     {
         _captureFrozen = true;
+        ReleaseCharacter();
         _idleWarmupTimer.Stop();
-        _animTimer.Stop();
+        StopAnimationTimers();
         _flowPhase = 0.09f;
         if (normX.HasValue && normY.HasValue)
         {
@@ -332,15 +347,21 @@ public sealed class ShareCardPageView : Panel
         InvalidateStage();
     }
 
-    public void UpdateData(TokenSnapshot? snap, TokenUnitMode unitMode)
+    public void UpdateData(
+        TokenSnapshot? snapshot,
+        TokenUnitMode unitMode,
+        string? rangeDisplayLabel = null)
     {
-        _snapshot = snap;
+        _snapshot = snapshot;
         _unitMode = unitMode;
+        _rangeDisplayLabel = string.IsNullOrWhiteSpace(rangeDisplayLabel) ? null : rangeDisplayLabel.Trim();
+        UpdateDailyUsage(snapshot);
+        _meter.SetProgress(_level, _unitMode, _haveDailyUsage);
 
         PosterRenderData nextData = BuildRenderData();
         if (_hasRenderedData && nextData == _lastRenderedData)
         {
-            // 战绩卡上展示的所有文本、金额、命中率、模型与比例完全未变：直接短路，保留全部现成缓存！
+            // 战绩卡上展示的所有文本、周期、金额、命中率、模型与比例完全未变：直接短路，保留全部现成缓存！
             return;
         }
 
@@ -386,19 +407,20 @@ public sealed class ShareCardPageView : Panel
     /// </summary>
     public void PrepareForReveal()
     {
+        CheckDailyReset(DateOnly.FromDateTime(DateTime.Today));
         _idleWarmupTimer.Stop();
         ResetTiltImmediate();
         LayoutControls();
-        if (_cardRect.Width > 10f && _cardRect.Height > 10f)
+        if (_previewRect.Width > 10f && _previewRect.Height > 10f)
         {
             int dpi = ResolveEffectiveDpi();
             WarmupJitOnce(dpi);
-            CachedSkinBuffers skin = EnsureSkin1xSync(_posterStyle, _cardRect, dpi);
+            CachedSkinBuffers skin = EnsureSkin1xSync(_posterStyle, _previewRect, dpi);
             EnsureCometCache(_posterStyle, dpi);
-            EnsurePerimeterTrack(_cardRect, DarkPalette.Sf(20f, dpi));
+            EnsurePerimeterTrack(_previewRect, DarkPalette.Sf(20f, dpi));
             if (_stageBounds.Width > 2 && _stageBounds.Height > 2)
             {
-                EnsureStaticStage1x(skin, _posterStyle, _stageBounds, _cardRect, dpi);
+                EnsureStaticStage1x(skin, _posterStyle, _stageBounds, _previewRect, dpi);
             }
         }
     }
@@ -431,6 +453,13 @@ public sealed class ShareCardPageView : Panel
     {
         base.OnHandleCreated(e);
         SyncAnimationState();
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (!Disposing && !IsDisposed) StopAnimationTimers();
+        ReleaseCharacter();
+        base.OnHandleDestroyed(e);
     }
 
     protected override void OnVisibleChanged(EventArgs e)
@@ -474,7 +503,7 @@ public sealed class ShareCardPageView : Panel
     {
         base.OnMouseEnter(e);
         if (_captureFrozen) return;
-        if (!_animTimer.Enabled)
+        if (!AnimationRunning)
         {
             SyncAnimationState();
         }
@@ -485,16 +514,16 @@ public sealed class ShareCardPageView : Panel
         base.OnMouseMove(e);
         if (_captureFrozen) return;
 
-        if (_cardRect.Width <= 1f || _cardRect.Height <= 1f)
+        if (_previewRect.Width <= 1f || _previewRect.Height <= 1f)
         {
             return;
         }
 
-        if (_cardRect.Contains(e.X, e.Y))
+        if (_previewRect.Contains(e.X, e.Y))
         {
             _hovered = true;
-            float nx = Math.Clamp((e.X - _cardRect.X) / _cardRect.Width, 0f, 1f);
-            float ny = Math.Clamp((e.Y - _cardRect.Y) / _cardRect.Height, 0f, 1f);
+            float nx = Math.Clamp((e.X - _previewRect.X) / _previewRect.Width, 0f, 1f);
+            float ny = Math.Clamp((e.Y - _previewRect.Y) / _previewRect.Height, 0f, 1f);
             _mouseNorm = new PointF(nx, ny);
             _targetRx = (0.5f - ny) * (MaxTiltDeg * 2f);
             _targetRy = (nx - 0.5f) * (MaxTiltDeg * 2f);
@@ -505,7 +534,7 @@ public sealed class ShareCardPageView : Panel
             ResetTiltTarget();
         }
 
-        if (!_animTimer.Enabled)
+        if (!AnimationRunning)
         {
             SyncAnimationState();
         }
@@ -522,7 +551,7 @@ public sealed class ShareCardPageView : Panel
         if (_hovered)
         {
             ResetTiltTarget();
-            if (!_animTimer.Enabled)
+            if (!AnimationRunning)
             {
                 SyncAnimationState();
             }
@@ -534,9 +563,10 @@ public sealed class ShareCardPageView : Panel
         if (disposing)
         {
             UnhookHostForm();
+            ReleaseCharacter();
             _idleWarmupTimer.Stop();
             _idleWarmupTimer.Dispose();
-            _animTimer.Stop();
+            StopAnimationTimers();
             _animTimer.Dispose();
             DisposeSkinCacheEntries();
             DisposeCometCacheEntries();
@@ -574,8 +604,8 @@ public sealed class ShareCardPageView : Panel
 
         Font? oldTitle = _headerTitleFont;
         Font? oldSub = _headerSubFont;
-        _headerTitleFont = DarkPalette.CreateUiPixelFont(13.5f, dpi, FontStyle.Bold);
-        _headerSubFont = DarkPalette.CreateUiPixelFont(10.5f, dpi, FontStyle.Regular);
+        _headerTitleFont = DarkPalette.CreateUiPixelFont(15f, dpi, FontStyle.Bold);
+        _headerSubFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular);
         _headerFontDpi = dpi;
         oldTitle?.Dispose();
         oldSub?.Dispose();
@@ -591,22 +621,44 @@ public sealed class ShareCardPageView : Panel
         }
 
         int dpi = ResolveEffectiveDpi();
-        int stagePad = DarkPalette.S(StagePaddingLogicalPx, dpi);
-        int outerPad = DarkPalette.S(8f, dpi);
-        int stageW = Math.Min(w - outerPad * 2, DarkPalette.S(828f, dpi) + stagePad * 2);
-        int stageLeft = Math.Max(0, (w - stageW) / 2);
-        int left = stageLeft + stagePad;
-        int maxContentW = Math.Max(260, stageW - stagePad * 2);
-        int top = DarkPalette.S(8f, dpi);
-
-        bool narrow = maxContentW < DarkPalette.S(700f, dpi);
         int ctrlH = DarkPalette.S(30f, dpi);
         int gap = DarkPalette.S(8f, dpi);
-
+        int stagePad = DarkPalette.S(HasCharacter ? 52 : StagePaddingLogicalPx, dpi);
+        int baseWidth = DarkPalette.S(828, dpi);
+        int baseHeight = DarkPalette.S(366, dpi);
         Size exportSz = _exportPngButton.GetPreferredSizePx(ctrlH, dpi);
         Size copySz = _copyButton.GetPreferredButtonSize(ctrlH);
         Size styleSz = _styleBar.GetPreferredBarSize(ctrlH);
 
+        int maxWidth = Math.Max(260, w - 2 * stagePad);
+        bool narrow = maxWidth < exportSz.Width + copySz.Width + styleSz.Width + DarkPalette.S(217, dpi);
+        int headerH = DarkPalette.S(narrow ? 74 : 38, dpi);
+        int rowH = DarkPalette.S(52, dpi);
+        int below = DarkPalette.S(StagePaddingLogicalPx, dpi);
+        int room = Math.Max(120, h - headerH - rowH - 2 * gap - below);
+        // Reserve enough room for the tallest moving tips, including tilt.
+        const float headroom = .52f;
+        int maxH = HasCharacter ? (int)(room / (1f + headroom)) : Math.Max(120, room - below);
+        float zoom = Math.Clamp(Math.Min(w / DarkPalette.Sf(1024, dpi), maxH / (float)baseHeight), 1f, 4f / 3f);
+        int maxContentW = Math.Min(maxWidth, (int)Math.Round(baseWidth * zoom));
+        int cardH = Math.Min(maxH, HasCharacter
+            ? (int)Math.Round(maxContentW * 366d / 828)
+            : (int)Math.Round(baseHeight * zoom));
+        int above = HasCharacter ? (int)Math.Ceiling(cardH * headroom) : below;
+        int stageH = above + cardH + below;
+        // The last few translucent sparks extend 64px beyond the right edge at
+        // design size. Include them and the parallax movement in every repaint.
+        int repaintPad = HasCharacter ? DarkPalette.S(82f, dpi) : stagePad;
+        int stageW = Math.Min(w, maxContentW + 2 * (int)Math.Ceiling(repaintPad * zoom));
+        int stageLeft = (w - stageW) / 2;
+        int left = (w - maxContentW) / 2;
+        if (HasCharacter)
+        {
+            int rightRoom = (int)Math.Ceiling(cardH * 74f / 366f);
+            left = Math.Min(left, Math.Max(0, w - maxContentW - rightRoom));
+        }
+        int top = Math.Max(0, (h - headerH - stageH - rowH) / 2);
+        _previewTop = top;
         int controlsY = narrow ? top + DarkPalette.S(40f, dpi) : top + DarkPalette.S(4f, dpi);
         int rightEdge = left + maxContentW;
 
@@ -618,29 +670,21 @@ public sealed class ShareCardPageView : Panel
         if (_copyButton.Bounds != copyBounds) _copyButton.Bounds = copyBounds;
         if (_styleBar.Bounds != styleBounds) _styleBar.Bounds = styleBounds;
 
-        int posterTop = controlsY + ctrlH + DarkPalette.S(4f, dpi);
-        int availStageH = Math.Max(DarkPalette.S(268f, dpi), h - posterTop - DarkPalette.S(2f, dpi));
-        int desiredStageH = DarkPalette.S(366f, dpi) + stagePad * 2;
-        int stageH = Math.Min(availStageH, desiredStageH);
-
+        int posterTop = top + headerH;
         Rectangle nextStage = new(stageLeft, posterTop, stageW, stageH);
-        float cw = Math.Max(120f, nextStage.Width - stagePad * 2f);
-        float ch = Math.Max(120f, nextStage.Height - stagePad * 2f);
-        RectangleF nextCard = new(
-            nextStage.X + (nextStage.Width - cw) * 0.5f,
-            nextStage.Y + (nextStage.Height - ch) * 0.5f,
-            cw,
-            ch);
+        RectangleF nextCard = new(left, posterTop + above, maxContentW, cardH);
+        LayoutCharacterBar(nextStage, nextCard, rowH, dpi);
 
-        bool sizeChanged = Math.Abs(_cardRect.Width - nextCard.Width) > 0.5f
-            || Math.Abs(_cardRect.Height - nextCard.Height) > 0.5f
+        bool sizeChanged = Math.Abs(_previewRect.Width - nextCard.Width) > 0.5f
+            || Math.Abs(_previewRect.Height - nextCard.Height) > 0.5f
             || (_cachedDpi != 0 && _cachedDpi != dpi);
-        bool posChanged = Math.Abs(_cardRect.X - nextCard.X) > 0.5f
-            || Math.Abs(_cardRect.Y - nextCard.Y) > 0.5f
+        bool posChanged = Math.Abs(_previewRect.X - nextCard.X) > 0.5f
+            || Math.Abs(_previewRect.Y - nextCard.Y) > 0.5f
             || _stageBounds != nextStage;
 
         _stageBounds = nextStage;
-        _cardRect = nextCard;
+        _previewRect = nextCard;
+        _cardRect = zoom > 1 ? new RectangleF(nextCard.Location, new SizeF(baseWidth, baseHeight)) : nextCard;
         if (sizeChanged)
         {
             InvalidateAllSkinCaches();
@@ -679,6 +723,7 @@ public sealed class ShareCardPageView : Panel
         {
             _hookedForm.VisibleChanged += OnHostFormStateChanged;
             _hookedForm.Resize += OnHostFormStateChanged;
+            _hookedForm.KeyDown += OnCharacterKey;
         }
     }
 
@@ -688,6 +733,7 @@ public sealed class ShareCardPageView : Panel
         {
             _hookedForm.VisibleChanged -= OnHostFormStateChanged;
             _hookedForm.Resize -= OnHostFormStateChanged;
+            _hookedForm.KeyDown -= OnCharacterKey;
             _hookedForm = null;
         }
     }
@@ -723,6 +769,13 @@ public sealed class ShareCardPageView : Panel
         return true;
     }
 
+    private void StopAnimationTimers()
+    {
+        _frameClock?.Dispose();
+        _frameClock = null;
+        _animTimer.Stop();
+    }
+
     private void SyncAnimationState()
     {
         EnsureHostFormHooked();
@@ -733,15 +786,23 @@ public sealed class ShareCardPageView : Panel
                 _flowClock.Start();
             }
 
-            if (!_animTimer.Enabled)
+            if (!AnimationRunning)
             {
                 _lastClockTicks = _flowClock.ElapsedTicks;
-                _animTimer.Start();
             }
+
+            if (HasCharacter && !_paused)
+                _frameClock ??= ShareCardFrameClock.TryStart(this, () => OnAnimationTick(this, EventArgs.Empty));
+            else if (_frameClock != null)
+                StopAnimationTimers();
+
+            // Keep the original border and tilt timer in plain/paused mode.
+            _animTimer.Enabled = _frameClock == null;
         }
         else
         {
-            _animTimer.Stop();
+            StopAnimationTimers();
+            ReleaseCharacter();
         }
     }
 
@@ -800,6 +861,7 @@ public sealed class ShareCardPageView : Panel
         if (Math.Abs(_targetRx - _currentRx) < 0.03f) _currentRx = _targetRx;
         if (Math.Abs(_targetRy - _currentRy) < 0.03f) _currentRy = _targetRy;
         if (Math.Abs(_targetSheen - _currentSheen) < 0.01f) _currentSheen = _targetSheen;
+        AdvanceCharacter();
         return true;
     }
 
@@ -807,8 +869,15 @@ public sealed class ShareCardPageView : Panel
     {
         if (!ShouldRunAnimation())
         {
-            _animTimer.Stop();
+            StopAnimationTimers();
+            ReleaseCharacter();
             return;
+        }
+
+        if (_frameClock != null && !_frameClock.ScheduleNext())
+        {
+            StopAnimationTimers();
+            _animTimer.Start();
         }
 
         if (AdvanceAnimationIfDue(minStepSeconds: 0.006))
@@ -822,7 +891,7 @@ public sealed class ShareCardPageView : Panel
         // 仅当本帧的静态舞台能覆盖整个脏区时才跳过背景。动画状态只在计时器和鼠标事件中推进，
         // 避免 OnPaint 临时切到透明的倾斜帧，露出未初始化的双缓冲区。
         if (!IsCurrentlyTilted
-            && _cardRect.Width > 10f && _cardRect.Height > 10f
+            && _previewRect.Width > 10f && _previewRect.Height > 10f
             && _stageBounds.Width > 2
             && _stageBounds.Height > 2
             && _stageBounds.Contains(e.ClipRectangle))
@@ -844,11 +913,10 @@ public sealed class ShareCardPageView : Panel
             DarkPalette.ConfigureHighQuality(g);
             EnsureHeaderFonts(dpi);
 
-            int stagePad = DarkPalette.S(StagePaddingLogicalPx, dpi);
-            int left = _stageBounds.Left + stagePad;
-            int maxContentW = Math.Max(260, _stageBounds.Width - stagePad * 2);
-            int top = DarkPalette.S(8f, dpi);
-            bool narrow = maxContentW < DarkPalette.S(700f, dpi);
+            int left = (int)_previewRect.Left;
+            int maxContentW = (int)_previewRect.Width;
+            int top = _previewTop;
+            bool narrow = _styleBar.Top > top + DarkPalette.S(30f, dpi);
             float titleMaxW = narrow ? maxContentW : Math.Max(120f, _styleBar.Left - left - DarkPalette.Sf(14f, dpi));
 
             using var tBrush = new SolidBrush(DarkPalette.TextPrimary);
@@ -860,11 +928,21 @@ public sealed class ShareCardPageView : Panel
                 Trimming = StringTrimming.EllipsisCharacter,
                 FormatFlags = StringFormatFlags.NoWrap
             };
-            g.DrawString("AI 算力战绩海报", _headerTitleFont!, tBrush, new RectangleF(left, top, titleMaxW, DarkPalette.Sf(19f, dpi)), sfL);
-            g.DrawString("移动鼠标体验全息光效与 3D 透视，一键复制摘要或导出高清 PNG", _headerSubFont!, sBrush, new RectangleF(left, top + DarkPalette.Sf(21f, dpi), titleMaxW, DarkPalette.Sf(16f, dpi)), sfL);
+            string heading = _mode switch
+            {
+                DisplayMode.Preview => $"手动预览 · {ShareCardLevel.NameOf(_character)}",
+                DisplayMode.Cycle => $"轮播 · {ShareCardLevel.NameOf(_character)}",
+                _ => "海报预览"
+            };
+            string note = !HasCharacter ? "移动鼠标可查看倾斜效果"
+                : _mode == DisplayMode.Automatic ? "拖动选档或按 1–7 · 空格暂停"
+                : ShareCardLevel.RangeLabel(_character, _unitMode) + " Token · 0 恢复自动";
+            g.DrawString(heading, _headerTitleFont!, tBrush, new RectangleF(left, top, titleMaxW, DarkPalette.Sf(19f, dpi)), sfL);
+            g.DrawString(note,
+                _headerSubFont!, sBrush, new RectangleF(left, top + DarkPalette.Sf(21f, dpi), titleMaxW, DarkPalette.Sf(16f, dpi)), sfL);
         }
 
-        if (_cardRect.Width <= 10f || _cardRect.Height <= 10f)
+        if (_previewRect.Width <= 10f || _previewRect.Height <= 10f)
         {
             return;
         }
@@ -874,35 +952,39 @@ public sealed class ShareCardPageView : Panel
             return;
         }
 
-        CachedSkinBuffers skin = EnsureSkin1xSync(_posterStyle, _cardRect, dpi);
+        CachedSkinBuffers skin = EnsureSkin1xSync(_posterStyle, _previewRect, dpi);
         CometRenderCache comet = EnsureCometCache(_posterStyle, dpi);
 
         float rad = DarkPalette.Sf(20f, dpi);
-        PointF[] baseTrack = EnsurePerimeterTrack(_cardRect, rad);
+        PointF[] baseTrack = EnsurePerimeterTrack(_previewRect, rad);
         bool isTilted = IsCurrentlyTilted;
 
         if (!isTilted)
         {
-            Bitmap stageBmp = EnsureStaticStage1x(skin, _posterStyle, _stageBounds, _cardRect, dpi);
+            Bitmap stageBmp = EnsureStaticStage1x(skin, _posterStyle, _stageBounds, _previewRect, dpi);
             BlitOpaqueFast(g, stageBmp, _stageBounds, e.ClipRectangle);
             PaintOrbitingFlowBorderWithCache(
                 g,
                 comet,
                 baseTrack,
-                _cardRect,
+                _previewRect,
                 rad,
                 _flowPhase,
                 hoverBoost: 0f,
                 drawBaseEdge: false,
                 isWarped: false);
+            PaintCharacter(g);
             return;
         }
 
         DarkPalette.ConfigureHighQuality(g);
-        PaintDynamicShadow(g, _cardRect, dpi);
+        // The moving shadow consists of three translucent full-card fills.
+        // Keep antialiased edges without gamma-correcting the entire stage.
+        g.CompositingQuality = CompositingQuality.HighSpeed;
+        PaintDynamicShadow(g, _previewRect, dpi);
 
-        float cx = _cardRect.X + _cardRect.Width * 0.5f;
-        float cy = _cardRect.Y + _cardRect.Height * 0.5f;
+        float cx = _previewRect.X + _previewRect.Width * 0.5f;
+        float cy = _previewRect.Y + _previewRect.Height * 0.5f;
         float hw = skin.BaseW * 0.5f;
         float hh = skin.BaseH * 0.5f;
         float perspD = DarkPalette.Sf(1100f, dpi);
@@ -935,7 +1017,11 @@ public sealed class ShareCardPageView : Panel
         PointF p2 = ProjectOffset(hw, hh);
         PointF p3 = ProjectOffset(-hw, hh);
 
-        if (RenderPerspectiveWarp(
+        // The character and border keep moving while the mouse is still. Reuse
+        // the projected data layer until its content, geometry or lighting changes.
+        var warp = new WarpKey(skin, _previewRect, _stageBounds, _mouseNorm, _currentRx, _currentRy, _currentSheen);
+        bool reuse = _lastWarp == warp;
+        if (reuse || RenderPerspectiveWarp(
             skin.Base1xPixels,
             skin.BaseW,
             skin.BaseH,
@@ -948,35 +1034,45 @@ public sealed class ShareCardPageView : Panel
         {
             BlitAlphaFast(g, _warpBitmap!, _stageBounds.X, _stageBounds.Y, _warpW, _warpH);
 
-            for (int i = 0; i < baseTrack.Length; i++)
+            if (!reuse)
             {
-                _warpedTrack[i] = ProjectOffset(baseTrack[i].X - cx, baseTrack[i].Y - cy);
+                for (int i = 0; i < baseTrack.Length; i++)
+                    _warpedTrack[i] = ProjectOffset(baseTrack[i].X - cx, baseTrack[i].Y - cy);
+                _lastWarp = warp;
             }
 
             PaintOrbitingFlowBorderWithCache(
                 g,
                 comet,
                 _warpedTrack,
-                _cardRect,
+                _previewRect,
                 rad,
                 _flowPhase,
                 hoverBoost: _currentSheen,
                 drawBaseEdge: true,
                 isWarped: true);
+
+            // Move the raised character with the card at the contact point.
+            // Keeping the artwork separate allows hair and aura to break the edge.
+            float anchorX = _previewRect.Right - CharacterBounds(_previewRect).Width * .39f;
+            float anchorY = _previewRect.Bottom - _previewRect.Height * .065f;
+            PointF contact = ProjectOffset(anchorX - cx, anchorY - cy);
+            PaintCharacter(g, new PointF(contact.X - anchorX, contact.Y - anchorY));
         }
         else
         {
-            g.DrawImageUnscaled(skin.Base1x, (int)Math.Round(_cardRect.X) - 1, (int)Math.Round(_cardRect.Y) - 1);
+            g.DrawImageUnscaled(skin.Base1x, (int)Math.Round(_previewRect.X) - 1, (int)Math.Round(_previewRect.Y) - 1);
             PaintOrbitingFlowBorderWithCache(
                 g,
                 comet,
                 baseTrack,
-                _cardRect,
+                _previewRect,
                 rad,
                 _flowPhase,
                 hoverBoost: _currentSheen,
                 drawBaseEdge: true,
                 isWarped: false);
+            PaintCharacter(g);
         }
     }
 
@@ -1000,6 +1096,7 @@ public sealed class ShareCardPageView : Panel
 
     private void DisposeSkinCacheEntries()
     {
+        _lastWarp = null;
         foreach (var kv in _skinCache)
         {
             kv.Value.Dispose();
@@ -1058,7 +1155,7 @@ public sealed class ShareCardPageView : Panel
         }
 
         LayoutControls();
-        if (_cardRect.Width <= 10f || _cardRect.Height <= 10f)
+        if (_previewRect.Width <= 10f || _previewRect.Height <= 10f)
         {
             _idleWarmupTimer.Stop();
             return;
@@ -1070,11 +1167,11 @@ public sealed class ShareCardPageView : Panel
         if (_warmupStep < order.Length)
         {
             SharePosterStyle style = order[_warmupStep];
-            CachedSkinBuffers skin = EnsureSkin1xSync(style, _cardRect, dpi);
+            CachedSkinBuffers skin = EnsureSkin1xSync(style, _previewRect, dpi);
             EnsureCometCache(style, dpi);
             if (style == _posterStyle && _stageBounds.Width > 2 && _stageBounds.Height > 2)
             {
-                EnsureStaticStage1x(skin, style, _stageBounds, _cardRect, dpi);
+                EnsureStaticStage1x(skin, style, _stageBounds, _previewRect, dpi);
             }
 
             _warmupStep++;
@@ -1082,7 +1179,7 @@ public sealed class ShareCardPageView : Panel
             return;
         }
 
-        EnsurePerimeterTrack(_cardRect, DarkPalette.Sf(20f, dpi));
+        EnsurePerimeterTrack(_previewRect, DarkPalette.Sf(20f, dpi));
         WarmupJitOnce(dpi);
         _idleWarmupTimer.Stop();
     }
@@ -1104,7 +1201,7 @@ public sealed class ShareCardPageView : Panel
             using var tinySource = new Bitmap(24, 24, PixelFormat.Format32bppPArgb);
             BlitOpaqueFast(tg, tinySource, tinyRect, tinyRect);
 
-            var sampleCard = _cardRect.Width > 10f ? _cardRect : new RectangleF(2f, 2f, 20f, 20f);
+            var sampleCard = _previewRect.Width > 10f ? _previewRect : new RectangleF(2f, 2f, 20f, 20f);
             float rad = DarkPalette.Sf(20f, dpi);
             PointF[] track = EnsurePerimeterTrack(sampleCard, rad);
             CometRenderCache comet = EnsureCometCache(_posterStyle, dpi);
@@ -1142,37 +1239,52 @@ public sealed class ShareCardPageView : Panel
 
     private PosterRenderData BuildRenderData()
     {
-        string periodLabel = _snapshot is not null ? GetPeriodLabel(_snapshot.Range) : "今日算力账单";
-        double hitRate = _snapshot?.CacheHitRate ?? 0.0;
+        ResolvedRangeInfo rangeInfo = ResolveRangeInfo(_snapshot, _rangeDisplayLabel);
+        return BuildRenderData(_snapshot, _unitMode, rangeInfo);
+    }
+
+    private static PosterRenderData BuildRenderData(
+        TokenSnapshot? snapshot,
+        TokenUnitMode unitMode,
+        ResolvedRangeInfo rangeInfo)
+    {
+        string periodLabel = rangeInfo.PosterPillText;
+        double hitRate = snapshot?.CacheHitRate ?? 0.0;
         string rankLabel = hitRate >= 0.92 ? "★ 缓存大师 · 极速复用"
             : hitRate >= 0.80 ? "★ 缓存达人 · 高效复用"
             : hitRate >= 0.50 ? "★ 算力极客 · 稳步进化"
             : "★ 本地算力先锋";
 
-        string totalStr = _snapshot is not null ? TokenAggregatorService.FormatTokens(_snapshot.TotalTokens, _unitMode) : "--";
-        string callsCountStr = _snapshot is not null ? $"{_snapshot.TotalCalls:N0} 次调用" : "等待本地数据";
-        string hitPillStr = _snapshot is not null ? $"缓存命中 {TokenAggregatorService.FormatPercent(_snapshot.CacheHitRate)}" : "缓存 --";
+        string totalStr = snapshot is not null ? TokenAggregatorService.FormatTokens(snapshot.TotalTokens, unitMode) : "--";
+        string callsCountStr = snapshot is not null ? $"{snapshot.TotalCalls:N0} 次调用" : "等待本地数据";
+        string hitPillStr = snapshot is not null ? $"缓存命中 {TokenAggregatorService.FormatPercent(snapshot.CacheHitRate)}" : "缓存 --";
 
-        double savedUsd = _snapshot?.CacheSavedUsd ?? 0.0;
-        double estUsd = _snapshot?.EstimatedCostUsd ?? 0.0;
+        double savedUsd = snapshot?.CacheSavedUsd ?? 0.0;
+        double estUsd = snapshot?.EstimatedCostUsd ?? 0.0;
         double fullUsd = savedUsd + estUsd;
-        string savedStr = _snapshot is not null ? ModelPricingService.FormatUsd(savedUsd) : "$0.00";
-        string costSub = _snapshot is not null
-            ? $"预估 API 费用  {ModelPricingService.FormatUsd(estUsd)}"
+        string savedStr = snapshot is not null ? FormatShareUsd(savedUsd) : "$0.00";
+        string costSub = snapshot is not null
+            ? $"预估 API 费用  {FormatShareUsd(estUsd)}"
             : "预估 API 费用 $0.00";
-        string? saveRatioPill = fullUsd > 0.001 && savedUsd > 0.001
+        string? saveRatioPill = fullUsd > 1e-6 && savedUsd > 1e-6
             ? $"已省 {savedUsd * 100.0 / fullUsd:0.0}%"
             : null;
 
-        var topModelRow = _snapshot?.ByModel.FirstOrDefault();
+        var topModelRow = snapshot?.ByModel.FirstOrDefault();
         string topModel = topModelRow?.ModelName ?? "-";
         Color topModelToolCol = topModelRow is not null ? DarkPalette.GetToolColor(topModelRow.Tool) : Color.FromArgb(0x38, 0xBD, 0xF8);
-        int streakDays = _snapshot?.Analytics?.CurrentStreakDays ?? 0;
+        int streakDays = snapshot?.Analytics?.CurrentStreakDays ?? 0;
 
-        long dsh = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Dsh)?.TotalTokens ?? 0;
-        long cdx = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Codex)?.TotalTokens ?? 0;
-        long agy = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Antigravity)?.TotalTokens ?? 0;
-        long claude = _snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.ClaudeCode)?.TotalTokens ?? 0;
+        // 连续活跃天数来自近一年滚动记录，非「今日 / 全部时间」范围时明确标明「截至今日连续活跃」，消除短周期语义歧义
+        bool isDirectStreakScope = snapshot is null || snapshot.Range is TimeRangePreset.Today or TimeRangePreset.AllTime;
+        string streakLabel = streakDays >= 2
+            ? (isDirectStreakScope ? $"◆ 连续活跃 {streakDays} 天" : $"◆ 截至今日连续活跃 {streakDays} 天")
+            : string.Empty;
+
+        long dsh = snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Dsh)?.TotalTokens ?? 0;
+        long cdx = snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Codex)?.TotalTokens ?? 0;
+        long agy = snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.Antigravity)?.TotalTokens ?? 0;
+        long claude = snapshot?.ByTool.FirstOrDefault(t => t.Tool == ToolSource.ClaudeCode)?.TotalTokens ?? 0;
 
         return new PosterRenderData(
             PeriodLabel: periodLabel,
@@ -1186,11 +1298,12 @@ public sealed class ShareCardPageView : Panel
             TopModel: topModel,
             TopModelToolCol: topModelToolCol,
             StreakDays: streakDays,
+            StreakLabel: streakLabel,
             DshTokens: dsh,
             CodexTokens: cdx,
             AgyTokens: agy,
             ClaudeCodeTokens: claude,
-            DateStamp: DateTime.Now.ToString("yyyy-MM-dd"));
+            DateStamp: rangeInfo.FooterStamp);
     }
 
     private CachedSkinBuffers EnsureSkin1xSync(SharePosterStyle style, RectangleF cardRect, int dpi)
@@ -1212,7 +1325,7 @@ public sealed class ShareCardPageView : Panel
         }
 
         PosterRenderData data = BuildRenderData();
-        CachedSkinBuffers created = BuildSkin1xBuffers(style, targetW, targetH, dpi, in data);
+        CachedSkinBuffers created = BuildSkin1xBuffers(style, targetW, targetH, dpi, in data, HasCharacter);
         _skinCache[style] = created;
         _lastRenderedData = data;
         _hasRenderedData = true;
@@ -1349,14 +1462,18 @@ public sealed class ShareCardPageView : Panel
         _ => [SharePosterStyle.Cyber, SharePosterStyle.Gold, SharePosterStyle.Paper]
     };
 
-    private static CachedSkinBuffers BuildSkin1xBuffers(SharePosterStyle style, int targetW, int targetH, int dpi, in PosterRenderData data)
+    private static CachedSkinBuffers BuildSkin1xBuffers(SharePosterStyle style, int targetW, int targetH, int dpi, in PosterRenderData data, bool withCharacter)
     {
         var bmp = new Bitmap(targetW, targetH, PixelFormat.Format32bppPArgb);
         bmp.SetResolution(dpi, dpi);
         using (var g = Graphics.FromImage(bmp))
         {
             g.Clear(Color.Transparent);
-            PaintPosterCore(g, new RectangleF(1f, 1f, targetW - 2f, targetH - 2f), dpi, style, in data, drawInteractiveSheen: false, default);
+            // 直接按预览分辨率绘制文字及图形，避免放大位图时小字发虚。
+            int byWidth = (int)Math.Round((targetW - 2) * 96d / 828);
+            int renderDpi = withCharacter ? Math.Max(60, byWidth) : Math.Max(dpi, byWidth);
+            renderDpi = Math.Min(renderDpi, Math.Max(48, (int)((targetH - 2) * 96d / 298)));
+            PaintPosterCore(g, new RectangleF(1f, 1f, targetW - 2f, targetH - 2f), renderDpi, style, in data, withCharacter);
         }
 
         int[] pixels = CopyPArgbPixels(bmp);
@@ -1387,17 +1504,29 @@ public sealed class ShareCardPageView : Panel
             return;
         }
 
-        string period = GetPeriodLabel(_snapshot.Range);
+        ResolvedRangeInfo info = ResolveRangeInfo(_snapshot, _rangeDisplayLabel);
         string topModel = _snapshot.ByModel.FirstOrDefault()?.ModelName ?? "-";
-        string text =
-            $"Tokra Pro · {period}\n" +
-            $"总消耗: {TokenAggregatorService.FormatTokens(_snapshot.TotalTokens, _unitMode)} ({_snapshot.TotalCalls:N0} 次调用)\n" +
-            $"缓存命中率: {TokenAggregatorService.FormatPercent(_snapshot.CacheHitRate)} (缓存已省 {ModelPricingService.FormatUsd(_snapshot.CacheSavedUsd)})\n" +
-            $"等效 API 账单: {ModelPricingService.FormatUsd(_snapshot.EstimatedCostUsd)}\n" +
-            $"主力模型: {topModel}";
+        var sb = new StringBuilder();
+        sb.AppendLine($"Tokra Pro · {info.SummaryTitle}");
+        if (!string.IsNullOrEmpty(info.ExactDateSpan)
+            && !info.SummaryTitle.Contains(info.ExactDateSpan, StringComparison.Ordinal))
+        {
+            sb.AppendLine($"统计周期: {info.ExactDateSpan}");
+        }
+
+        if (!string.IsNullOrEmpty(info.ToolDisplayName))
+        {
+            sb.AppendLine($"筛选工具: {info.ToolDisplayName}");
+        }
+
+        sb.AppendLine($"总消耗: {TokenAggregatorService.FormatTokens(_snapshot.TotalTokens, _unitMode)} ({_snapshot.TotalCalls:N0} 次调用)");
+        sb.AppendLine($"缓存命中率: {TokenAggregatorService.FormatPercent(_snapshot.CacheHitRate)} (缓存已省 {FormatShareUsdForText(_snapshot.CacheSavedUsd)})");
+        sb.AppendLine($"预估 API 费用: {FormatShareUsdForText(_snapshot.EstimatedCostUsd)}");
+        sb.Append($"主力模型: {topModel}");
+
         try
         {
-            Clipboard.SetText(text);
+            Clipboard.SetText(sb.ToString());
             ShowToast("已复制算力战绩摘要到剪贴板！", isWarning: false);
         }
         catch
@@ -1408,17 +1537,26 @@ public sealed class ShareCardPageView : Panel
 
     private void ExportPosterPng()
     {
-        if (_snapshot is null)
+        TokenSnapshot? lockedSnapshot = _snapshot;
+        if (lockedSnapshot is null)
         {
             ShowToast("暂无可导出的本地统计数据", isWarning: true);
             return;
         }
 
+        // 在弹出保存对话框之前一次性锁定数据快照、周期信息与海报风格，杜绝弹窗期间后台刷新造成文件名与图像错位
+        TokenUnitMode lockedUnitMode = _unitMode;
+        string? lockedRangeLabel = _rangeDisplayLabel;
+        SharePosterStyle lockedStyle = _posterStyle;
+        using Bitmap? lockedCharacter = SnapshotCharacter();
+        ResolvedRangeInfo lockedInfo = ResolveRangeInfo(lockedSnapshot, lockedRangeLabel);
+        PosterRenderData lockedData = BuildRenderData(lockedSnapshot, lockedUnitMode, lockedInfo);
+
         using var dlg = new SaveFileDialog
         {
             Title = "保存 AI 算力战绩卡 (2x 高清 PNG)",
             Filter = "PNG 图像 (*.png)|*.png",
-            FileName = $"Tokra-Card-{DateTime.Now:yyyyMMdd-HHmm}.png"
+            FileName = $"Tokra-Card-{lockedInfo.FileNameSlug}.png"
         };
         if (dlg.ShowDialog(FindForm()) != DialogResult.OK)
         {
@@ -1427,7 +1565,7 @@ public sealed class ShareCardPageView : Panel
 
         try
         {
-            using Bitmap bmp = RenderHighResExport(scale: 2);
+            using Bitmap bmp = RenderHighResExport(in lockedData, lockedStyle, lockedCharacter, scale: 2);
             bmp.Save(dlg.FileName, ImageFormat.Png);
             ShowToast("已保存 2x 高清战绩卡 PNG！", isWarning: false);
         }
@@ -1437,29 +1575,30 @@ public sealed class ShareCardPageView : Panel
         }
     }
 
-    private Bitmap RenderHighResExport(int scale = 2)
+    private Bitmap RenderHighResExport(in PosterRenderData lockedData, SharePosterStyle lockedStyle, Bitmap? character, int scale = 2)
     {
         int exportDpi = ResolveEffectiveDpi() * scale;
-        int margin = DarkPalette.S(16f, exportDpi);
-        int cardW = Math.Max(640, (int)Math.Round(_cardRect.Width)) * scale;
-        int cardH = Math.Max(348, (int)Math.Round(_cardRect.Height)) * scale;
-        int totalW = cardW + margin * 2;
-        int totalH = cardH + margin * 2;
+        bool withCharacter = character is not null;
+        int margin = DarkPalette.S(withCharacter ? 42f : 16f, exportDpi);
+        int top = withCharacter ? DarkPalette.S(194, exportDpi) : margin;
+        int cardW = withCharacter ? DarkPalette.S(828, exportDpi) : Math.Max(640, (int)Math.Round(_cardRect.Width)) * scale;
+        int cardH = withCharacter ? DarkPalette.S(366, exportDpi) : Math.Max(348, (int)Math.Round(_cardRect.Height)) * scale;
+        int totalW = withCharacter ? DarkPalette.S(960, exportDpi) : cardW + margin * 2;
+        int totalH = withCharacter ? DarkPalette.S(600, exportDpi) : top + cardH + margin;
 
-        PosterRenderData data = BuildRenderData();
         var bmp = new Bitmap(totalW, totalH, PixelFormat.Format32bppArgb);
         bmp.SetResolution(exportDpi, exportDpi);
         using var g = Graphics.FromImage(bmp);
         DarkPalette.ConfigureHighQuality(g);
         g.Clear(Color.Transparent);
 
-        var destRect = new RectangleF(margin, margin, cardW, cardH);
+        var destRect = new RectangleF(margin, top, cardW, cardH);
         float rad = DarkPalette.Sf(20f, exportDpi);
         PaintExportShadow(g, destRect, rad, exportDpi);
-        PaintPosterCore(g, destRect, exportDpi, _posterStyle, in data, drawInteractiveSheen: false, default);
+        PaintPosterCore(g, destRect, exportDpi, lockedStyle, in lockedData, withCharacter);
 
         PointF[] exportTrack = BuildPerimeterPoints(destRect, rad);
-        using CometRenderCache exportComet = BuildCometRenderCache(_posterStyle, exportDpi);
+        using CometRenderCache exportComet = BuildCometRenderCache(lockedStyle, exportDpi);
         PaintOrbitingFlowBorderWithCache(
             g,
             exportComet,
@@ -1470,6 +1609,7 @@ public sealed class ShareCardPageView : Panel
             hoverBoost: 0.55f,
             drawBaseEdge: true,
             isWarped: false);
+        if (character is not null) DrawCharacter(g, character, CharacterBounds(destRect), export: true);
         return bmp;
     }
 
@@ -1478,13 +1618,213 @@ public sealed class ShareCardPageView : Panel
         _toastPopup.Show(this, msg, isWarning);
     }
 
-    private static string GetPeriodLabel(TimeRangePreset range) => range switch
+    private readonly record struct ResolvedRangeInfo(
+        string RangeTitle,
+        string PosterPillText,
+        string SummaryTitle,
+        string FooterStamp,
+        string? ExactDateSpan,
+        string? ToolDisplayName,
+        string FileNameSlug);
+
+    private static ResolvedRangeInfo ResolveRangeInfo(TokenSnapshot? snapshot, string? rangeDisplayLabel)
     {
-        TimeRangePreset.Today => "今日算力账单",
-        TimeRangePreset.Last7Days => "近 7 天算力账单",
-        TimeRangePreset.Last30Days => "近 30 天算力账单",
-        _ => "历史累计算力账单"
-    };
+        string? toolDisplay = snapshot?.ToolFilter is ToolSource tf ? DarkPalette.GetToolDisplayName(tf) : null;
+        string toolSuffix = toolDisplay is not null ? $" · {toolDisplay}" : string.Empty;
+
+        string? exactSpan = FormatDateSpan(snapshot?.From, snapshot?.To);
+        string? compactSpanForFile = FormatCompactDateSpanForFile(snapshot?.From, snapshot?.To);
+
+        string rangeTitle;
+        if (!string.IsNullOrWhiteSpace(rangeDisplayLabel))
+        {
+            rangeTitle = rangeDisplayLabel.Trim();
+        }
+        else if (snapshot is null)
+        {
+            rangeTitle = "今日";
+        }
+        else if (snapshot.Range == TimeRangePreset.Custom)
+        {
+            rangeTitle = exactSpan ?? "自定义范围";
+        }
+        else
+        {
+            rangeTitle = snapshot.Range switch
+            {
+                TimeRangePreset.Today => "今日",
+                TimeRangePreset.Last7Days => "近 7 天",
+                TimeRangePreset.Last30Days => "近 30 天",
+                TimeRangePreset.AllTime => "全部时间",
+                _ => exactSpan ?? "当前范围"
+            };
+        }
+
+        // 海报胶囊文案：短预设保留「xxx算力账单」，具体日期区间直接展示日期范围，绝不回落为「全部」
+        bool looksLikeDateSpan = rangeTitle.Contains('-', StringComparison.Ordinal)
+            || rangeTitle.Contains('/', StringComparison.Ordinal)
+            || rangeTitle.Contains('至', StringComparison.Ordinal);
+
+        string basePeriodText = looksLikeDateSpan
+            ? rangeTitle
+            : (rangeTitle.EndsWith("算力账单", StringComparison.Ordinal) ? rangeTitle : $"{rangeTitle}算力账单");
+
+        string posterPillText = toolDisplay is not null ? $"{basePeriodText} · {toolDisplay}" : basePeriodText;
+        string summaryTitle = basePeriodText;
+
+        // 海报底部右侧注脚：明确体现真实统计周期与工具口径
+        string footerStamp;
+        if (exactSpan is not null)
+        {
+            if (rangeTitle.Contains(exactSpan, StringComparison.Ordinal))
+            {
+                footerStamp = $"{exactSpan}{toolSuffix}";
+            }
+            else
+            {
+                footerStamp = $"{rangeTitle} ({exactSpan}){toolSuffix}";
+            }
+        }
+        else
+        {
+            string todayStamp = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            footerStamp = $"{rangeTitle} · {todayStamp}{toolSuffix}";
+        }
+
+        // 安全默认导出文件名段（优先包含真实日期范围或预设名称）
+        string slugCore;
+        if (compactSpanForFile is not null)
+        {
+            slugCore = looksLikeDateSpan
+                ? compactSpanForFile
+                : $"{SanitizeFileNameSegment(rangeTitle)}-{compactSpanForFile}";
+        }
+        else
+        {
+            string sanitized = SanitizeFileNameSegment(rangeTitle);
+            slugCore = string.IsNullOrEmpty(sanitized)
+                ? DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture)
+                : $"{sanitized}-{DateTime.Now:yyyyMMdd}";
+        }
+
+        if (toolDisplay is not null)
+        {
+            string toolSlug = SanitizeFileNameSegment(toolDisplay);
+            if (!string.IsNullOrEmpty(toolSlug))
+            {
+                slugCore = $"{slugCore}-{toolSlug}";
+            }
+        }
+
+        return new ResolvedRangeInfo(
+            RangeTitle: rangeTitle,
+            PosterPillText: posterPillText,
+            SummaryTitle: summaryTitle,
+            FooterStamp: footerStamp,
+            ExactDateSpan: exactSpan,
+            ToolDisplayName: toolDisplay,
+            FileNameSlug: slugCore);
+    }
+
+    private static string? FormatDateSpan(DateOnly? from, DateOnly? to)
+    {
+        if (from.HasValue && to.HasValue)
+        {
+            DateOnly start = from.Value <= to.Value ? from.Value : to.Value;
+            DateOnly end = from.Value <= to.Value ? to.Value : from.Value;
+            return start == end
+                ? start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                : $"{start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} 至 {end.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}";
+        }
+
+        if (from.HasValue)
+        {
+            return from.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        if (to.HasValue)
+        {
+            return to.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        return null;
+    }
+
+    private static string? FormatCompactDateSpanForFile(DateOnly? from, DateOnly? to)
+    {
+        if (from.HasValue && to.HasValue)
+        {
+            DateOnly start = from.Value <= to.Value ? from.Value : to.Value;
+            DateOnly end = from.Value <= to.Value ? to.Value : from.Value;
+            return start == end
+                ? start.ToString("yyyyMMdd", CultureInfo.InvariantCulture)
+                : $"{start:yyyyMMdd}-{end:yyyyMMdd}";
+        }
+
+        if (from.HasValue) return from.Value.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        if (to.HasValue) return to.Value.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        return null;
+    }
+
+    private static string SanitizeFileNameSegment(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return string.Empty;
+        }
+
+        char[] invalid = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(text.Length);
+        bool prevDash = false;
+        foreach (char ch in text.Trim())
+        {
+            if (char.IsWhiteSpace(ch) || ch == '至' || ch == '/' || ch == '\\' || ch == ':' || Array.IndexOf(invalid, ch) >= 0)
+            {
+                if (!prevDash && sb.Length > 0)
+                {
+                    sb.Append('-');
+                    prevDash = true;
+                }
+            }
+            else
+            {
+                sb.Append(ch);
+                prevDash = false;
+            }
+        }
+
+        return sb.ToString().Trim('-');
+    }
+
+    private static string FormatShareUsd(double usd)
+    {
+        if (double.IsNaN(usd) || double.IsInfinity(usd) || usd <= 0.0)
+        {
+            return "$0.00";
+        }
+
+        if (usd < 0.01)
+        {
+            return "< $0.01";
+        }
+
+        return ModelPricingService.FormatUsd(usd);
+    }
+
+    private static string FormatShareUsdForText(double usd)
+    {
+        if (double.IsNaN(usd) || double.IsInfinity(usd) || usd <= 0.0)
+        {
+            return "$0.00";
+        }
+
+        if (usd < 0.01)
+        {
+            return $"< $0.01 (${usd.ToString("0.0000", CultureInfo.InvariantCulture)})";
+        }
+
+        return ModelPricingService.FormatUsd(usd);
+    }
 
     // ==================== 480 点周长轨道、零分配彗星流光与解析圆角 SDF 3D 透视 ====================
 
@@ -2002,6 +2342,7 @@ public sealed class ShareCardPageView : Panel
         PointF p2,
         PointF p3)
     {
+        _lastWarp = null;
         int dstW = _stageBounds.Width;
         int dstH = _stageBounds.Height;
         if (dstW <= 2 || dstH <= 2 || srcW < 6 || srcH < 6)
@@ -2030,7 +2371,7 @@ public sealed class ShareCardPageView : Panel
             }
         }
 
-        double sheenStrength = _currentSheen * (_posterStyle == SharePosterStyle.Paper ? 0.24 : 0.25);
+        double sheenStrength = _currentSheen * (_posterStyle == SharePosterStyle.Paper ? 0.06 : 0.08);
         double tiltShadeX = _currentRy / MaxTiltDeg;
         double tiltShadeY = _currentRx / MaxTiltDeg;
         bool isGold = _posterStyle == SharePosterStyle.Gold;
@@ -2332,8 +2673,7 @@ public sealed class ShareCardPageView : Panel
         int dpi,
         SharePosterStyle posterStyle,
         in PosterRenderData data,
-        bool drawInteractiveSheen,
-        PointF mouseNorm)
+        bool withCharacter)
     {
         DarkPalette.ConfigureHighQuality(g);
         float rad = DarkPalette.Sf(20f, dpi);
@@ -2415,9 +2755,9 @@ public sealed class ShareCardPageView : Panel
                 bgStart = Color.FromArgb(0x06, 0x0A, 0x19);
                 bgMid = Color.FromArgb(0x13, 0x14, 0x3A);
                 bgEnd = Color.FromArgb(0x05, 0x32, 0x34);
-                orbA = Color.FromArgb(62, 0x3B, 0x82, 0xF6);
-                orbB = Color.FromArgb(56, 0x10, 0xB9, 0x81);
-                orbC = Color.FromArgb(46, 0xA8, 0x55, 0xF7);
+                orbA = Color.FromArgb(26, 0x3B, 0x82, 0xF6);
+                orbB = Color.FromArgb(21, 0x10, 0xB9, 0x81);
+                orbC = Color.FromArgb(12, 0xA8, 0x55, 0xF7);
                 textPri = Color.FromArgb(0xF8, 0xFA, 0xFC);
                 textSub = Color.FromArgb(0xCB, 0xD5, 0xE1);
                 textMut = Color.FromArgb(0x94, 0xA3, 0xB8);
@@ -2425,10 +2765,10 @@ public sealed class ShareCardPageView : Panel
                 heroLBot = Color.FromArgb(0xBA, 0xE6, 0xFD);
                 heroLGlow = Color.FromArgb(54, 0x38, 0xBD, 0xF8);
                 savedTop = Color.FromArgb(0x6E, 0xE7, 0xB7);
-                savedBot = Color.FromArgb(0x10, 0xB9, 0x81);
+                savedBot = Color.FromArgb(0x49, 0xDC, 0xAB);
                 savedGlow = Color.FromArgb(66, 0x10, 0xB9, 0x81);
-                podFillTop = Color.FromArgb(24, 0xFF, 0xFF, 0xFF);
-                podFillBot = Color.FromArgb(16, 0x06, 0x0B, 0x1A);
+                podFillTop = Color.FromArgb(0x15, 0x23, 0x43);
+                podFillBot = Color.FromArgb(0x10, 0x1C, 0x36);
                 podBorder = Color.FromArgb(46, 0x94, 0xC5, 0xFF);
                 podTopHighlight = Color.FromArgb(84, 0xE0, 0xF2, 0xFE);
                 badgeBgL = Color.FromArgb(58, 0x10, 0xB9, 0x81);
@@ -2457,9 +2797,10 @@ public sealed class ShareCardPageView : Panel
         GraphicsState st = g.Save();
         g.SetClip(clip);
 
-        PaintRadialOrb(g, rect.X + rect.Width * 0.14f, rect.Y + rect.Height * 0.16f, rect.Width * 0.44f, rect.Height * 0.65f, orbA);
-        PaintRadialOrb(g, rect.X + rect.Width * 0.86f, rect.Y + rect.Height * 0.82f, rect.Width * 0.46f, rect.Height * 0.70f, orbB);
-        PaintRadialOrb(g, rect.X + rect.Width * 0.56f, rect.Y + rect.Height * 0.08f, rect.Width * 0.34f, rect.Height * 0.48f, orbC);
+        // 色光限制在边缘，避免扫过两项主数字。
+        PaintRadialOrb(g, rect.Left, rect.Top, rect.Width * .42f, rect.Height * .7f, orbA);
+        PaintRadialOrb(g, rect.Right, rect.Bottom, rect.Width * .45f, rect.Height * .85f, orbB);
+        PaintRadialOrb(g, rect.Right, rect.Top, rect.Width * .28f, rect.Height * .35f, orbC);
 
         PaintHoloFoilStripes(g, rect, foilCol, dpi);
         PaintTechDotMatrix(g, rect, gridDotCol, dpi);
@@ -2485,29 +2826,34 @@ public sealed class ShareCardPageView : Panel
             g.DrawLine(shinePen, rect.Left + rad * 0.8f, rect.Top + DarkPalette.Sf(1.1f, dpi), rect.Right - rad * 0.8f, rect.Top + DarkPalette.Sf(1.1f, dpi));
         }
 
-        PaintCardCornerReticles(g, rect, reticleCol, dpi);
-
-        if (drawInteractiveSheen)
+        if (withCharacter)
         {
-            float sheenR = Math.Max(rect.Width, rect.Height) * 0.55f;
-            float sx = rect.X + rect.Width * mouseNorm.X;
-            float sy = rect.Y + rect.Height * mouseNorm.Y;
-            PaintRadialOrb(g, sx, sy, sheenR, sheenR, Color.FromArgb(isLightPoster ? 65 : 44, 255, 255, 255));
+            RectangleF art = CharacterBounds(rect);
+            float centerX = art.X + art.Width * .456f;
+            float centerY = rect.Top + rect.Height * .53f;
+            using var orbit = new Pen(Color.FromArgb(isLightPoster ? 43 : 35, accentPrimary), DarkPalette.Sf(.85f, dpi));
+            foreach (float k in new[] { .395f, .47f })
+            {
+                float radius = rect.Height * k;
+                g.DrawEllipse(orbit, centerX - radius, centerY - radius, radius * 2, radius * 2);
+            }
         }
+        else PaintCardCornerReticles(g, rect, reticleCol, dpi);
 
         float vScale = Math.Clamp(rect.Height / Math.Max(1f, DarkPalette.Sf(356f, dpi)), 0.74f, 1.0f);
         float padX = DarkPalette.Sf(28f, dpi);
         float padY = DarkPalette.Sf(22f * vScale, dpi);
-        float contentW = Math.Max(120f, rect.Width - padX * 2f);
+        float contentRight = withCharacter ? CharacterBounds(rect).Left : rect.Right - padX;
+        float contentW = Math.Max(120f, contentRight - rect.Left - padX);
         float curY = rect.Y + padY;
 
         // ===== 顶栏 =====
-        using (var badgeFont = DarkPalette.CreateUiPixelFont(10.6f, dpi, FontStyle.Bold))
+        using (var badgeFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold))
         using (var sfMeasure = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap })
         {
             float bw = g.MeasureString(data.RankLabel, badgeFont, int.MaxValue, sfMeasure).Width + DarkPalette.Sf(26f, dpi);
             float bh = DarkPalette.Sf(28f, dpi);
-            var bRect = new RectangleF(rect.Right - padX - bw, curY + DarkPalette.Sf(4f, dpi), bw, bh);
+            var bRect = new RectangleF(contentRight - bw, curY + DarkPalette.Sf(4f, dpi), bw, bh);
 
             var bGlowRect = RectangleF.Inflate(bRect, DarkPalette.Sf(3.5f, dpi), DarkPalette.Sf(3.5f, dpi));
             using (var bgGlowBrush = new SolidBrush(badgeGlow))
@@ -2533,51 +2879,57 @@ public sealed class ShareCardPageView : Panel
             float chipCy = curY + DarkPalette.Sf(8.5f, dpi);
             PaintDiamondSpark(g, leftX + chipD * 0.5f, chipCy, chipD * 0.5f, accentPrimary, isLightPoster ? Color.White : heroLTop);
 
-            using var capFont = DarkPalette.CreateUiPixelFont(10.3f, dpi, FontStyle.Bold);
+            using var capFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
             using var capBrush = new SolidBrush(accentPrimary);
             using var sfL = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            string brandStr = "TOKRA PRO";
+            string brandStr = "Tokra";
             float brandW = g.MeasureString(brandStr, capFont, int.MaxValue, sfMeasure).Width;
             float brandX = leftX + chipD + DarkPalette.Sf(6f, dpi);
             g.DrawString(brandStr, capFont, capBrush, new RectangleF(brandX, curY, brandW + DarkPalette.Sf(6f, dpi), DarkPalette.Sf(17f, dpi)), sfL);
 
-            using var perFont = DarkPalette.CreateUiPixelFont(9.5f, dpi, FontStyle.Regular);
-            float perTextW = g.MeasureString(data.PeriodLabel, perFont, int.MaxValue, sfMeasure).Width;
             float perPillX = brandX + brandW + DarkPalette.Sf(9f, dpi);
-            float perPillW = perTextW + DarkPalette.Sf(14f, dpi);
+            float maxPerPillW = bRect.Left - DarkPalette.Sf(10f, dpi) - perPillX;
             float perPillH = DarkPalette.Sf(17.5f, dpi);
-            if (perPillX + perPillW < bRect.Left - DarkPalette.Sf(8f, dpi))
+            if (maxPerPillW >= DarkPalette.Sf(60f, dpi))
             {
+                float perFontPx = 9.5f;
+                float perTextW;
+                using (var probePer = DarkPalette.CreateUiPixelFont(perFontPx, dpi, FontStyle.Regular))
+                {
+                    perTextW = g.MeasureString(data.PeriodLabel, probePer, int.MaxValue, sfMeasure).Width;
+                }
+
+                if (perTextW + DarkPalette.Sf(18f, dpi) > maxPerPillW)
+                {
+                    perFontPx = 8.6f;
+                    using var probeSmall = DarkPalette.CreateUiPixelFont(perFontPx, dpi, FontStyle.Regular);
+                    perTextW = g.MeasureString(data.PeriodLabel, probeSmall, int.MaxValue, sfMeasure).Width;
+                }
+
+                float perPillW = Math.Min(maxPerPillW, perTextW + DarkPalette.Sf(18f, dpi));
                 var pRect = new RectangleF(perPillX, curY, perPillW, perPillH);
+                using var perFont = DarkPalette.CreateUiPixelFont(perFontPx, dpi, FontStyle.Regular);
                 using var pBg = new SolidBrush(isLightPoster ? Color.FromArgb(18, 15, 23, 42) : Color.FromArgb(24, 255, 255, 255));
                 using var pBd = new Pen(isLightPoster ? Color.FromArgb(55, 100, 116, 139) : Color.FromArgb(42, 255, 255, 255), Math.Max(1f, DarkPalette.Sf(0.9f, dpi)));
                 using var pFg = new SolidBrush(textSub);
-                using var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+                using var sfC = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
                 DarkPalette.FillRoundedRect(g, pBg, pRect, perPillH * 0.5f);
                 DarkPalette.DrawRoundedRect(g, pBd, pRect, perPillH * 0.5f);
-                g.DrawString(data.PeriodLabel, perFont, pFg, pRect, sfC);
+                g.DrawString(data.PeriodLabel, perFont, pFg, RectangleF.Inflate(pRect, -DarkPalette.Sf(5f, dpi), 0f), sfC);
             }
 
             using var hFont = DarkPalette.CreateUiPixelFont(23f * Math.Max(0.86f, vScale), dpi, FontStyle.Bold);
             var titleRect = new RectangleF(leftX, curY + DarkPalette.Sf(20f * vScale, dpi), titleMaxW, DarkPalette.Sf(32f * vScale, dpi));
-            if (!isLightPoster)
-            {
-                using var shBrush = new SolidBrush(Color.FromArgb(90, 0, 0, 0));
-                var shRect = titleRect;
-                shRect.Offset(0f, DarkPalette.Sf(1.8f, dpi));
-                g.DrawString("AI 编码算力战绩卡", hFont, shBrush, shRect, sfL);
-            }
-
             using var hBrush = new SolidBrush(textPri);
-            g.DrawString("AI 编码算力战绩卡", hFont, hBrush, titleRect, sfL);
+            g.DrawString("算力战绩", hFont, hBrush, titleRect, sfL);
         }
 
-        curY += DarkPalette.Sf(60f * vScale, dpi);
+        curY += DarkPalette.Sf(66f * vScale, dpi);
 
         // ===== 双玻璃态核心数据舱 =====
         float podGap = DarkPalette.Sf(14f, dpi);
         float podW = (contentW - podGap) * 0.5f;
-        float podH = DarkPalette.Sf(114f * vScale, dpi);
+        float podH = DarkPalette.Sf(124f * vScale, dpi);
         var leftPod = new RectangleF(rect.X + padX, curY, podW, podH);
         var rightPod = new RectangleF(leftPod.Right + podGap, curY, podW, podH);
 
@@ -2585,7 +2937,6 @@ public sealed class ShareCardPageView : Panel
             g, leftPod, dpi, vScale, isLightPoster,
             podFillTop, podFillBot, podBorder, podTopHighlight,
             accentBar: accentPrimary,
-            podOrbColor: heroLGlow,
             label: "总消耗 Token",
             topRightPill: null,
             heroText: data.TotalStr,
@@ -2599,8 +2950,7 @@ public sealed class ShareCardPageView : Panel
             g, rightPod, dpi, vScale, isLightPoster,
             podFillTop, podFillBot, podBorder, podTopHighlight,
             accentBar: savedBot,
-            podOrbColor: savedGlow,
-            label: "Prompt Cache 累计已省",
+            label: "缓存节省",
             topRightPill: data.SaveRatioPill,
             heroText: data.SavedStr,
             heroTop: savedTop, heroBot: savedBot, heroGlow: savedGlow,
@@ -2609,12 +2959,12 @@ public sealed class ShareCardPageView : Panel
             subBadgeColor: savedBot,
             textSub: textSub);
 
-        curY += podH + DarkPalette.Sf(15f * vScale, dpi);
+        curY += podH + DarkPalette.Sf(20f * vScale, dpi);
 
         // ===== 主力模型铭牌 + Tool DNA 发光能量槽 =====
-        using (var lblFont = DarkPalette.CreateUiPixelFont(10.8f, dpi, FontStyle.Regular))
-        using (var valFont = DarkPalette.CreateUiPixelFont(11.2f, dpi, FontStyle.Bold))
-        using (var miniFont = DarkPalette.CreateUiPixelFont(9.6f, dpi, FontStyle.Bold))
+        using (var lblFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular))
+        using (var valFont = DarkPalette.CreateUiPixelFont(14f, dpi, FontStyle.Bold))
+        using (var miniFont = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Bold))
         using (var subBrush = new SolidBrush(textSub))
         using (var priBrush = new SolidBrush(textPri))
         using (var sfMeasure = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap })
@@ -2622,20 +2972,27 @@ public sealed class ShareCardPageView : Panel
         using (var sfEllip = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
         {
             float row1H = DarkPalette.Sf(22f, dpi);
-            string mainLbl = "本期主力模型";
+            string mainLbl = "主力模型";
             float mainLblW = g.MeasureString(mainLbl, lblFont, int.MaxValue, sfMeasure).Width;
             g.DrawString(mainLbl, lblFont, subBrush, new RectangleF(rect.X + padX, curY, mainLblW + DarkPalette.Sf(6f, dpi), row1H), sfL);
 
             float leftCursor = rect.X + padX + mainLblW + DarkPalette.Sf(10f, dpi);
-
-            if (data.StreakDays >= 2)
+            float maxModelRight = contentRight;
+            if (data.StreakDays >= 2 && !string.IsNullOrEmpty(data.StreakLabel))
             {
-                string streakText = $"◆ 连续活跃 {data.StreakDays} 天";
+                string streakText = data.StreakLabel;
+                float maxStreakRight = contentRight;
                 float stW = g.MeasureString(streakText, miniFont, int.MaxValue, sfMeasure).Width + DarkPalette.Sf(14f, dpi);
-                float stH = DarkPalette.Sf(18.5f, dpi);
-                if (leftCursor + stW < rect.X + padX + contentW * 0.56f)
+                if (leftCursor + DarkPalette.Sf(145, dpi) + stW >= maxStreakRight)
                 {
-                    var stRect = new RectangleF(leftCursor, curY + (row1H - stH) * 0.5f, stW, stH);
+                    streakText = $"◆ 近一年连击 {data.StreakDays} 天";
+                    stW = g.MeasureString(streakText, miniFont, int.MaxValue, sfMeasure).Width + DarkPalette.Sf(14f, dpi);
+                }
+
+                float stH = DarkPalette.Sf(18.5f, dpi);
+                if (leftCursor + DarkPalette.Sf(145, dpi) + stW < maxStreakRight)
+                {
+                    var stRect = new RectangleF(maxStreakRight - stW, curY + (row1H - stH) * 0.5f, stW, stH);
                     Color stTint = posterStyle == SharePosterStyle.Gold ? Color.FromArgb(0xFB, 0xBF, 0x24) : accentPrimary;
                     using var stBg = new SolidBrush(Color.FromArgb(isLightPoster ? 24 : 34, stTint));
                     using var stBd = new Pen(Color.FromArgb(isLightPoster ? 95 : 110, stTint), Math.Max(1f, DarkPalette.Sf(0.9f, dpi)));
@@ -2644,17 +3001,17 @@ public sealed class ShareCardPageView : Panel
                     DarkPalette.FillRoundedRect(g, stBg, stRect, stH * 0.5f);
                     DarkPalette.DrawRoundedRect(g, stBd, stRect, stH * 0.5f);
                     g.DrawString(streakText, miniFont, stFg, stRect, sfC);
-                    leftCursor += stW + DarkPalette.Sf(10f, dpi);
+                    maxModelRight -= stW + DarkPalette.Sf(10, dpi);
                 }
             }
 
-            float maxModelPillW = Math.Max(DarkPalette.Sf(120f, dpi), rect.Right - padX - leftCursor);
+            float maxModelPillW = Math.Max(DarkPalette.Sf(120f, dpi), maxModelRight - leftCursor);
             float modelDot = DarkPalette.Sf(6.5f, dpi);
             float modelTextW = g.MeasureString(data.TopModel, valFont, int.MaxValue, sfMeasure).Width;
             float pillPadX = DarkPalette.Sf(10f, dpi);
             float modelPillW = Math.Min(maxModelPillW, pillPadX * 2f + modelDot + DarkPalette.Sf(6f, dpi) + modelTextW + DarkPalette.Sf(4f, dpi));
             float modelPillH = DarkPalette.Sf(22f, dpi);
-            var mRect = new RectangleF(rect.Right - padX - modelPillW, curY + (row1H - modelPillH) * 0.5f, modelPillW, modelPillH);
+            var mRect = new RectangleF(leftCursor, curY + (row1H - modelPillH) * 0.5f, modelPillW, modelPillH);
 
             Color modelPillBgCol = isLightPoster
                 ? Color.FromArgb(175, 255, 255, 255)
@@ -2687,53 +3044,47 @@ public sealed class ShareCardPageView : Panel
             float mTextX = dotX + modelDot + DarkPalette.Sf(6f, dpi);
             g.DrawString(data.TopModel, valFont, priBrush, new RectangleF(mTextX, mRect.Y, Math.Max(20f, mRect.Right - pillPadX - mTextX + DarkPalette.Sf(2f, dpi)), modelPillH), sfEllip);
 
-            curY += DarkPalette.Sf(28f * vScale, dpi);
+            curY += DarkPalette.Sf(36f * vScale, dpi);
 
-            long dsh = data.DshTokens;
-            long cdx = data.CodexTokens;
-            long agy = data.AgyTokens;
-            long claude = data.ClaudeCodeTokens;
-            long sum = dsh + cdx + agy + claude;
+            var slices = OverviewFormatHelper.ToolSlices(data.AgyTokens, data.CodexTokens, data.DshTokens, data.ClaudeCodeTokens);
+            long sum = slices.Sum(t => t.Val);
+            var active = slices.Where(t => t.Val > 0).ToArray();
+            float lineH = DarkPalette.Sf(17, dpi);
+            var legend = new RectangleF(rect.X + padX, curY, contentW, lineH);
+            string heading = sum > 0 ? "工具占比" : "暂无工具用量";
+            float headingW = g.MeasureString(heading, lblFont, int.MaxValue, sfMeasure).Width;
+            g.DrawString(heading, lblFont, subBrush, legend, sfL);
 
-            g.DrawString("工具基因 (Tool DNA)", lblFont, subBrush, new RectangleF(rect.X + padX, curY, DarkPalette.Sf(170f, dpi), DarkPalette.Sf(17f, dpi)), sfL);
-
-            (Color Dot, Color LightCol, string Text)[] dnaItems =
-            [
-                (Color.FromArgb(0xF5, 0x9E, 0x0B), Color.FromArgb(0xFD, 0xE0, 0x47), $"dsh {(sum > 0 ? dsh * 100.0 / sum : 0.0):0.0}%"),
-                (Color.FromArgb(0x10, 0xB9, 0x81), Color.FromArgb(0x6E, 0xE7, 0xB7), $"Codex {(sum > 0 ? cdx * 100.0 / sum : 0.0):0.0}%"),
-                (Color.FromArgb(0x3B, 0x82, 0xF6), Color.FromArgb(0x38, 0xBD, 0xF8), $"AGY {(sum > 0 ? agy * 100.0 / sum : 0.0):0.0}%"),
-                (Color.FromArgb(0xFB, 0x71, 0x85), Color.FromArgb(0xFD, 0xA4, 0xAF), $"Claude {(sum > 0 ? claude * 100.0 / sum : 0.0):0.0}%")
-            ];
-            float dnaDot = DarkPalette.Sf(6.5f, dpi);
-            float dnaDotGap = DarkPalette.Sf(4.5f, dpi);
-            float dnaItemGap = DarkPalette.Sf(13f, dpi);
-            float totalDnaW = 0f;
-            var dnaWidths = new float[dnaItems.Length];
-            for (int i = 0; i < dnaItems.Length; i++)
+            // 图例与下方色带一一对应。仅有一个来源时直接强调名称与 100%。
+            var legendFont = active.Length == 1 ? valFont : lblFont;
+            float dot = DarkPalette.Sf(active.Length == 1 ? 8 : 6.5f, dpi);
+            float dotSpace = dot + DarkPalette.Sf(5, dpi);
+            var labels = active.Select(t =>
             {
-                dnaWidths[i] = g.MeasureString(dnaItems[i].Text, lblFont, int.MaxValue, sfMeasure).Width;
-                totalDnaW += dnaDot + dnaDotGap + dnaWidths[i] + (i > 0 ? dnaItemGap : 0f);
+                string label = withCharacter && active.Length >= 3 ? t.Label switch
+                {
+                    "Antigravity" => "AGY",
+                    "Claude Code" => "Claude",
+                    _ => t.Label
+                } : t.Label;
+                return $"{label} {OverviewFormatHelper.FormatShare(t.Val / (double)sum)}";
+            }).ToArray();
+            var widths = labels.Select(label => g.MeasureString(label, legendFont, int.MaxValue, sfMeasure).Width).ToArray();
+            float itemWidths = widths.Sum() + labels.Length * dotSpace;
+            float gapW = Math.Clamp((contentW - itemWidths - headingW - DarkPalette.Sf(12, dpi)) / Math.Max(1, labels.Length - 1),
+                DarkPalette.Sf(4, dpi), DarkPalette.Sf(16, dpi));
+            float dx = legend.Right - itemWidths - Math.Max(0, labels.Length - 1) * gapW;
+            for (int i = 0; i < labels.Length; i++)
+            {
+                using var marker = new SolidBrush(active[i].Color);
+                g.FillEllipse(marker, dx, curY + (lineH - dot) / 2, dot, dot);
+                dx += dotSpace;
+                g.DrawString(labels[i], legendFont, priBrush, new RectangleF(dx, curY, widths[i] + 2, lineH), sfL);
+                dx += widths[i] + gapW;
             }
 
-            float dx = rect.Right - padX - totalDnaW;
-            for (int i = 0; i < dnaItems.Length; i++)
-            {
-                float dcy = curY + (DarkPalette.Sf(17f, dpi) - dnaDot) * 0.5f;
-                using (var halo = new SolidBrush(Color.FromArgb(isLightPoster ? 48 : 85, dnaItems[i].Dot)))
-                {
-                    g.FillEllipse(halo, dx - DarkPalette.Sf(1.8f, dpi), dcy - DarkPalette.Sf(1.8f, dpi), dnaDot + DarkPalette.Sf(3.6f, dpi), dnaDot + DarkPalette.Sf(3.6f, dpi));
-                }
-                using (var db = new SolidBrush(dnaItems[i].Dot))
-                {
-                    g.FillEllipse(db, dx, dcy, dnaDot, dnaDot);
-                }
-                dx += dnaDot + dnaDotGap;
-                g.DrawString(dnaItems[i].Text, lblFont, priBrush, new RectangleF(dx, curY, dnaWidths[i] + DarkPalette.Sf(8f, dpi), DarkPalette.Sf(17f, dpi)), sfL);
-                dx += dnaWidths[i] + dnaItemGap;
-            }
-
-            curY += DarkPalette.Sf(22f * vScale, dpi);
-            float barH = DarkPalette.Sf(10.5f * Math.Max(0.85f, vScale), dpi);
+            curY += DarkPalette.Sf(24f * vScale, dpi);
+            float barH = DarkPalette.Sf(8f * Math.Max(0.85f, vScale), dpi);
             var barRect = new RectangleF(rect.X + padX, curY, contentW, barH);
             float br = barH * 0.5f;
 
@@ -2746,29 +3097,8 @@ public sealed class ShareCardPageView : Panel
 
             if (sum > 0)
             {
-                (Color BaseCol, Color HiCol, long Val)[] segs =
-                [
-                    (Color.FromArgb(0xF5, 0x9E, 0x0B), Color.FromArgb(0xFD, 0xE0, 0x47), dsh),
-                    (Color.FromArgb(0x10, 0xB9, 0x81), Color.FromArgb(0x6E, 0xE7, 0xB7), cdx),
-                    (Color.FromArgb(0x3B, 0x82, 0xF6), Color.FromArgb(0x38, 0xBD, 0xF8), agy),
-                    (Color.FromArgb(0xFB, 0x71, 0x85), Color.FromArgb(0xFD, 0xA4, 0xAF), claude)
-                ];
-                var active = segs.Where(s => s.Val > 0).ToArray();
-                float gap = active.Length > 1 ? DarkPalette.Sf(2.5f, dpi) : 0f;
+                float gap = active.Length > 1 ? DarkPalette.Sf(1.5f, dpi) : 0f;
                 float avail = Math.Max(1f, contentW - gap * (active.Length - 1));
-
-                if (!isLightPoster)
-                {
-                    float gx = barRect.X;
-                    for (int i = 0; i < active.Length; i++)
-                    {
-                        float sw = i == active.Length - 1 ? Math.Max(0f, barRect.Right - gx) : Math.Max(DarkPalette.Sf(6f, dpi), avail * (float)((double)active[i].Val / sum));
-                        var glowRect = new RectangleF(gx, barRect.Y + DarkPalette.Sf(2f, dpi), sw, barRect.Height + DarkPalette.Sf(5.5f, dpi));
-                        using var gb = new SolidBrush(Color.FromArgb(38, active[i].BaseCol));
-                        DarkPalette.FillRoundedRect(g, gb, glowRect, glowRect.Height * 0.5f);
-                        gx += sw + gap;
-                    }
-                }
 
                 using var barClip = DarkPalette.CreateRoundedRect(barRect, br);
                 GraphicsState bst = g.Save();
@@ -2777,18 +3107,10 @@ public sealed class ShareCardPageView : Panel
                 float cx = barRect.X;
                 for (int i = 0; i < active.Length; i++)
                 {
-                    float sw = i == active.Length - 1 ? Math.Max(0f, barRect.Right - cx) : Math.Max(DarkPalette.Sf(6f, dpi), avail * (float)((double)active[i].Val / sum));
+                    float sw = i == active.Length - 1 ? Math.Max(0f, barRect.Right - cx) : avail * (float)((double)active[i].Val / sum);
                     var segRect = new RectangleF(cx, barRect.Y, Math.Max(1f, sw), barRect.Height);
-                    using (var sg = new LinearGradientBrush(segRect, active[i].HiCol, active[i].BaseCol, 90f))
-                    {
-                        g.FillRectangle(sg, segRect);
-                    }
-
-                    using (var hiBrush = new SolidBrush(Color.FromArgb(isLightPoster ? 115 : 95, 255, 255, 255)))
-                    {
-                        g.FillRectangle(hiBrush, segRect.X, segRect.Y, segRect.Width, Math.Max(1f, DarkPalette.Sf(1.6f, dpi)));
-                    }
-
+                    using var fill = new SolidBrush(active[i].Color);
+                    g.FillRectangle(fill, segRect);
                     cx += sw + gap;
                 }
 
@@ -2798,10 +3120,10 @@ public sealed class ShareCardPageView : Panel
 
         // ===== 页脚 =====
         float footY = rect.Bottom - DarkPalette.Sf(27f * vScale, dpi);
-        using (var fFont = DarkPalette.CreateUiPixelFont(9.9f, dpi, FontStyle.Regular))
+        using (var fFont = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Regular))
         using (var fBrush = new SolidBrush(textMut))
-        using (var sfL = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
-        using (var sfR = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+        using (var sfL = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+        using (var sfR = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
         {
             float fH = DarkPalette.Sf(16f, dpi);
             float sDot = DarkPalette.Sf(5.5f, dpi);
@@ -2816,8 +3138,11 @@ public sealed class ShareCardPageView : Panel
             }
 
             float leftTextX = rect.X + padX + sDot + DarkPalette.Sf(6.5f, dpi);
-            g.DrawString("100% 本地统计 · 零云端遥测", fFont, fBrush, new RectangleF(leftTextX, footY, contentW * 0.55f, fH), sfL);
-            g.DrawString($"{data.DateStamp} · Tokra Local", fFont, fBrush, new RectangleF(rect.X + padX + contentW * 0.45f, footY, contentW * 0.55f, fH), sfR);
+            float leftZoneW = contentW * 0.42f;
+            float rightZoneX = leftTextX + leftZoneW + DarkPalette.Sf(8f, dpi);
+            float rightZoneW = Math.Max(80f, contentRight - rightZoneX);
+            g.DrawString("100% 本地统计 · 零云端遥测", fFont, fBrush, new RectangleF(leftTextX, footY, leftZoneW, fH), sfL);
+            g.DrawString($"{data.DateStamp} · Tokra Local", fFont, fBrush, new RectangleF(rightZoneX, footY, rightZoneW, fH), sfR);
         }
 
         g.Restore(st);
@@ -2834,7 +3159,6 @@ public sealed class ShareCardPageView : Panel
         Color borderCol,
         Color topHighlight,
         Color accentBar,
-        Color podOrbColor,
         string label,
         string? topRightPill,
         string heroText,
@@ -2858,7 +3182,6 @@ public sealed class ShareCardPageView : Panel
             GraphicsState ps = g.Save();
             g.SetClip(clip);
 
-            PaintRadialOrb(g, pod.X + pod.Width * 0.22f, pod.Y + pod.Height * 0.35f, pod.Width * 0.52f, pod.Height * 0.85f, podOrbColor);
 
             using (var hiPen = new Pen(topHighlight, Math.Max(1f, DarkPalette.Sf(1f, dpi))))
             {
@@ -2878,9 +3201,9 @@ public sealed class ShareCardPageView : Panel
         float row1Y = pod.Y + DarkPalette.Sf(12f * vScale, dpi);
         float row1H = DarkPalette.Sf(17f, dpi);
 
-        using var lblFont = DarkPalette.CreateUiPixelFont(10.5f, dpi, FontStyle.Regular);
-        using var subFont = DarkPalette.CreateUiPixelFont(10.2f, dpi, FontStyle.Regular);
-        using var pillFont = DarkPalette.CreateUiPixelFont(9.4f, dpi, FontStyle.Bold);
+        using var lblFont = DarkPalette.CreateUiPixelFont(13f, dpi, FontStyle.Regular);
+        using var subFont = DarkPalette.CreateUiPixelFont(13f, dpi, FontStyle.Regular);
+        using var pillFont = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Bold);
         using var subBrush = new SolidBrush(textSub);
         using var sfMeasure = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap };
         using var sfL = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
@@ -2910,9 +3233,9 @@ public sealed class ShareCardPageView : Panel
 
         g.DrawString(label, lblFont, subBrush, new RectangleF(inX + barW + DarkPalette.Sf(7f, dpi), row1Y, Math.Max(40f, inW - barW - DarkPalette.Sf(7f, dpi) - rightReserved), row1H), sfL);
 
-        float heroY = row1Y + DarkPalette.Sf(22f * vScale, dpi);
-        float heroH = DarkPalette.Sf(46f * vScale, dpi);
-        float baseHeroPt = 34f * Math.Max(0.84f, vScale);
+        float heroY = row1Y + DarkPalette.Sf(23f * vScale, dpi);
+        float heroH = DarkPalette.Sf(53f * vScale, dpi);
+        float baseHeroPt = 40f * Math.Max(0.84f, vScale);
         float chosenPt = baseHeroPt;
         while (chosenPt > 20f)
         {
@@ -3023,9 +3346,8 @@ public sealed class ShareCardPageView : Panel
             g.FillPath(lg, gp);
         }
 
-        DrawBand(rect.X + rect.Width * 0.34f, w1, foilCol.A);
-        DrawBand(rect.X + rect.Width * 0.45f, w2, Math.Max(4, foilCol.A * 2 / 3));
-        DrawBand(rect.X + rect.Width * 0.78f, w1 * 0.75f, Math.Max(4, foilCol.A * 3 / 4));
+        DrawBand(rect.X + rect.Width * 0.10f, w1, foilCol.A / 3);
+        DrawBand(rect.Right + w2, w2, foilCol.A / 3);
     }
 
     private static void PaintTechDotMatrix(Graphics g, RectangleF rect, Color dotCol, int dpi)
@@ -3179,16 +3501,12 @@ public sealed class ShareCardPageView : Panel
             var rect = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             float r = DarkPalette.Sf(DarkPalette.ControlRadius + 1f, dpi);
 
-            Color c1 = _pressed ? Color.FromArgb(0x25, 0x63, 0xEB) : (_hovered ? Color.FromArgb(0x60, 0x9C, 0xFF) : Color.FromArgb(0x3B, 0x82, 0xF6));
-            Color c2 = _pressed ? Color.FromArgb(0x4F, 0x46, 0xE5) : (_hovered ? Color.FromArgb(0x81, 0x8C, 0xF8) : Color.FromArgb(0x63, 0x66, 0xF1));
-
-            using (var grad = new LinearGradientBrush(rect, c1, c2, 0f))
-            {
-                DarkPalette.FillRoundedRect(g, grad, rect, r);
-            }
-
+            Color fill = _pressed ? DarkPalette.Blend(Color.Black, DarkPalette.Accent, .16f)
+                : _hovered ? DarkPalette.Blend(Color.White, DarkPalette.Accent, .10f) : DarkPalette.Accent;
+            using var background = new SolidBrush(fill);
+            DarkPalette.FillRoundedRect(g, background, rect, r);
             Font font = EnsureButtonFont(dpi);
-            using var brush = new SolidBrush(Color.White);
+            using var brush = new SolidBrush(DarkPalette.TextOnFill(fill));
             using var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
             g.DrawString(Text, font, brush, rect, sfC);
         }

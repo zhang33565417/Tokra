@@ -44,6 +44,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="assets\ShareCard\*.mp4;assets\ShareCard\*.png"
+                      LogicalName="Tokra.ShareCard.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>Tokra.Tests</_Parameter1>
     </AssemblyAttribute>

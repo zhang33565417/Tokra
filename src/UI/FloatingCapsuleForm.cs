@@ -34,7 +34,28 @@ public sealed class FloatingCapsuleForm : Form
 
     private const int DragThresholdPx = 5;
     private const float SnapDistanceLogicalPx = 16f;
-    public HudMetric Metric { get; set; }
+    private HudMetric _metric = HudMetric.Tokens;
+
+    public HudMetric Metric
+    {
+        get => _metric;
+        set
+        {
+            if (_metric == value)
+            {
+                return;
+            }
+
+            _metric = value;
+            if (!IsDisposed)
+            {
+                Invalidate();
+            }
+        }
+    }
+
+    public void SetMetric(HudMetric metric) => Metric = metric;
+
     private double PromptCacheTtlSeconds => _todaySnapshot?.CacheTtlSeconds ?? 300;
 
     private const int HoverExpandDelayMs = 250;
@@ -119,6 +140,14 @@ public sealed class FloatingCapsuleForm : Form
     public HudVisualMode VisualMode => _visualMode;
     public HudDockEdge DockEdge => _dockEdge;
     public double BaseOpacity => _baseOpacity;
+    // 原生 SW_SHOWNOACTIVATE 展示的悬浮窗不在 Application.OpenForms 中。
+    // 同一 UI 线程的看板只读取其屏幕位置，弱引用不延长窗口的生命期。
+    [ThreadStatic] private static WeakReference<FloatingCapsuleForm>? _layoutSource;
+    internal static FloatingCapsuleForm? LayoutSource =>
+        _layoutSource is not null && _layoutSource.TryGetTarget(out var form) && !form.IsDisposed ? form : null;
+
+    internal event EventHandler? OverlayLayoutChanged;
+    internal bool OverlaysDashboard => _pinMode == HudPinMode.AlwaysOnTop && Visible && !_hiddenByFullscreen;
 
     public void UpdateCodexHealth(CodexHudHealthIndicator indicator)
     {
@@ -218,6 +247,7 @@ public sealed class FloatingCapsuleForm : Form
         Size = compactSize;
         _currentOpacity = _baseOpacity;
         _targetOpacity = _baseOpacity;
+        _layoutSource = new WeakReference<FloatingCapsuleForm>(this);
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -311,6 +341,7 @@ public sealed class FloatingCapsuleForm : Form
         UpdateGuardPollInterval();
         ScheduleEdgeAutoHideIfNeeded();
         Invalidate();
+        OverlayLayoutChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void SetPinMode(HudPinMode pinMode)
@@ -320,6 +351,7 @@ public sealed class FloatingCapsuleForm : Form
         {
             _desktopGuard.SetMode(pinMode);
         }
+        OverlayLayoutChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void SetEdgeAutoHide(bool enabled)
@@ -1955,10 +1987,10 @@ public sealed class FloatingCapsuleForm : Form
         float cacheTagGap = DarkPalette.Sf(4.5f, dpi);
         float cacheTagW = DarkPalette.Sf(24f, dpi);
         float cacheTagX = rowRect.Right - padX - valW - cacheTagGap - cacheTagW;
-        using (var lblFont = DarkPalette.CreateUiPixelFont(9.4f, dpi, FontStyle.Regular))
+        using (var lblFont = DarkPalette.CreateUiPixelFont(10.5f, dpi, FontStyle.Regular))
         using (var mutBrush = new SolidBrush(DarkPalette.TextSecondary))
         {
-            g.DrawString("缓存", lblFont, mutBrush, new RectangleF(cacheTagX, rowRect.Y + DarkPalette.Sf(0.4f, dpi), cacheTagW, rowRect.Height), sfR);
+            g.DrawString("命中", lblFont, mutBrush, new RectangleF(cacheTagX, rowRect.Y + DarkPalette.Sf(0.4f, dpi), cacheTagW, rowRect.Height), sfR);
         }
 
         // 中间清晰分隔竖线
@@ -1975,10 +2007,31 @@ public sealed class FloatingCapsuleForm : Form
         string heroText = snap is null ? "--" : Metric switch
         {
             HudMetric.Cost => ModelPricingService.FormatUsd(snap.EstimatedCostUsd),
-            HudMetric.Output => "出 " + TokenAggregatorService.FormatTokens(snap.OutputTokens, _unitMode),
+            HudMetric.Output => TokenAggregatorService.FormatTokens(snap.OutputTokens, _unitMode),
             HudMetric.Rate => TokenAggregatorService.FormatTokens((long)(snap.Analytics?.RecentBurnRatePerMin ?? 0), _unitMode) + "/m",
             _ => TokenAggregatorService.FormatTokens(showTokens, _unitMode)
         };
+        string metricLabel = Metric switch
+        {
+            HudMetric.Cost => "费用",
+            HudMetric.Output => "输出",
+            HudMetric.Rate => "速率",
+            _ => "总量"
+        };
+        using (var tagFont = DarkPalette.CreateUiPixelFont(10.5f, dpi))
+        using (var tagBrush = new SolidBrush(DarkPalette.TextSecondary))
+        using (var number = DarkPalette.CreateUiPixelFont(11f, dpi, FontStyle.Bold))
+        {
+            float tagW = DarkPalette.Sf(27, dpi);
+            float numberW = g.MeasureString(heroText, number, int.MaxValue, sfL).Width;
+            if (numberW + tagW <= textMaxW)
+            {
+                g.DrawString(metricLabel, tagFont, tagBrush, new RectangleF(textLeft, rowRect.Y, tagW, rowRect.Height), sfL);
+                textLeft += tagW;
+                textMaxW -= tagW;
+            }
+            else if (Metric == HudMetric.Output) heroText = "出 " + heroText;
+        }
         bool heroCjk = ContainsCjk(heroText);
         float heroPx = heroCjk ? 12.6f : 13.0f;
 
@@ -2042,7 +2095,7 @@ public sealed class FloatingCapsuleForm : Form
 
         float y = area.Top + DarkPalette.Sf(8f, dpi);
 
-        // ==================== 详情行 1：当前活跃模型 ====================
+        // ==================== 详情行 1：最近使用的模型 ====================
         float row1H = DarkPalette.Sf(20f, dpi);
         string toolCode = DarkPalette.GetToolShortCode(activeTool);
         Color toolColor = DarkPalette.GetToolColor(activeTool);
@@ -2058,21 +2111,22 @@ public sealed class FloatingCapsuleForm : Form
             DarkPalette.DrawRoundedRect(g, badgePen, badgeRect, br);
         }
 
-        using (var codeFont = DarkPalette.CreateMonoPixelFont(8.5f, dpi, FontStyle.Bold))
-        using (var codeBrush = new SolidBrush(DarkPalette.WithAlpha(toolColor, alpha255)))
+        using (var codeFont = DarkPalette.CreateMonoPixelFont(10.5f, dpi, FontStyle.Bold))
+        using (var codeBrush = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.ReadableText(toolColor,
+            DarkPalette.Blend(toolColor, DarkPalette.HudBg, DarkPalette.Current.IsLight ? .14f : .19f)), alpha255)))
         using (var sfC = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
         {
             g.DrawString(toolCode, codeFont, codeBrush, badgeRect, sfC);
         }
 
         bool hasCodexAlert = _codexHealth.Level is CodexHealthLevel.Degraded or CodexHealthLevel.Suspected;
-        string statusText = isActiveNow || ttlRem > 0 ? "活跃" : "空闲";
+        string statusText = isActiveNow || ttlRem > 0 ? "最近使用" : "暂无活动";
         Color statusCol = isActiveNow || ttlRem > 0
             ? (DarkPalette.Current.IsLight ? DarkPalette.CacheHigh : DarkPalette.LiveGreen)
             : DarkPalette.TextMuted;
 
-        float statusW = DarkPalette.Sf(30f, dpi);
-        using (var stFont = DarkPalette.CreateUiPixelFont(9.2f, dpi, FontStyle.Regular))
+        float statusW = DarkPalette.Sf(48f, dpi);
+        using (var stFont = DarkPalette.CreateUiPixelFont(11f, dpi, FontStyle.Regular))
         using (var stBrush = new SolidBrush(DarkPalette.WithAlpha(statusCol, alpha255)))
         {
             g.DrawString(statusText, stFont, stBrush, new RectangleF(area.Right - padX - statusW, y, statusW, row1H), sfR);
@@ -2101,7 +2155,7 @@ public sealed class FloatingCapsuleForm : Form
 
         float modelX = badgeRect.Right + DarkPalette.Sf(6f, dpi);
         float modelW = Math.Max(DarkPalette.Sf(60f, dpi), area.Right - padX - statusW - DarkPalette.Sf(4f, dpi) - modelX);
-        using (var modelFont = DarkPalette.CreateUiPixelFont(10.8f, dpi, FontStyle.Bold))
+        using (var modelFont = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Bold))
         using (var modelBrush = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.TextPrimary, alpha255)))
         {
             g.DrawString(activeModel, modelFont, modelBrush, new RectangleF(modelX, y, modelW, row1H), sfL);
@@ -2109,52 +2163,54 @@ public sealed class FloatingCapsuleForm : Form
 
         // ==================== 详情行 2：等效费用 & 缓存节省 / TTL ====================
         float row2Y = y + row1H + DarkPalette.Sf(6f, dpi);
-        float lblH = DarkPalette.Sf(12f, dpi);
+        float lblH = DarkPalette.Sf(14f, dpi);
+        float ttlW = DarkPalette.Sf(62f, dpi);
+        float savedRight = area.Right - padX - ttlW - DarkPalette.Sf(12f, dpi);
+        float savedLeft = padX + contentW * .36f;
         float valH = DarkPalette.Sf(17f, dpi);
 
-        using (var lblFont = DarkPalette.CreateUiPixelFont(9.0f, dpi, FontStyle.Regular))
-        using (var mutBrush = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.TextMuted, alpha255)))
+        using (var lblFont = DarkPalette.CreateUiPixelFont(11f, dpi, FontStyle.Regular))
+        using (var mutBrush = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.TextSecondary, alpha255)))
         {
             g.DrawString("等效费用", lblFont, mutBrush, new RectangleF(padX, row2Y, contentW * 0.45f, lblH), sfL);
-            g.DrawString("缓存节省 · 预计 TTL", lblFont, mutBrush, new RectangleF(padX + contentW * 0.42f, row2Y, contentW * 0.58f, lblH), sfR);
+            g.DrawString("缓存节省", lblFont, mutBrush, new RectangleF(savedLeft, row2Y, savedRight - savedLeft, lblH), sfR);
+            g.DrawString("预计剩余", lblFont, mutBrush, new RectangleF(area.Right - padX - ttlW, row2Y, ttlW, lblH), sfR);
         }
 
         string costText = ModelPricingService.FormatUsd(estCostUsd);
         using (var costFont = DarkPalette.CreateMonoPixelFont(13.2f, dpi, FontStyle.Bold))
         using (var costBrush = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.TextPrimary, alpha255)))
         {
-            g.DrawString(costText, costFont, costBrush, new RectangleF(padX, row2Y + lblH + DarkPalette.Sf(1f, dpi), contentW * 0.46f, valH), sfL);
+            g.DrawString(costText, costFont, costBrush, new RectangleF(padX, row2Y + lblH + DarkPalette.Sf(1f, dpi), contentW * .38f, valH), sfL);
         }
 
         string ttlShort = ttlRem > 0
             ? $"{(int)Math.Ceiling(ttlRem) / 60:D2}:{(int)Math.Ceiling(ttlRem) % 60:D2}"
-            : "已冷";
+            : "—";
         Color ttlCol = ttlRem > 60 ? DarkPalette.CyanAccent : ttlRem > 0 ? DarkPalette.WarningAmber : DarkPalette.TextMuted;
         float valRowY = row2Y + lblH + DarkPalette.Sf(1f, dpi);
-        float ttlPillW;
-        using (var ttlFont = DarkPalette.CreateMonoPixelFont(9.2f, dpi, FontStyle.Bold))
+        using (var ttlFont = DarkPalette.CreateMonoPixelFont(11f, dpi, FontStyle.Bold))
         {
-            float tw = g.MeasureString(ttlShort, ttlFont, 80, StringFormat.GenericTypographic).Width;
-            ttlPillW = tw + DarkPalette.Sf(10f, dpi);
+            float tw = g.MeasureString(ttlShort, ttlFont, int.MaxValue, StringFormat.GenericTypographic).Width;
+            float ttlPillW = Math.Max(DarkPalette.Sf(44f, dpi), tw + DarkPalette.Sf(8f, dpi));
             float ttlPillH = DarkPalette.Sf(14.5f, dpi);
             var ttlRect = new RectangleF(area.Right - padX - ttlPillW, valRowY + (valH - ttlPillH) * 0.5f, ttlPillW, ttlPillH);
             using var tBg = new SolidBrush(DarkPalette.WithAlpha(ttlCol, Math.Min(alpha255, DarkPalette.Current.IsLight ? 24 : 34)));
             using var tPen = new Pen(DarkPalette.WithAlpha(ttlCol, Math.Min(alpha255, 130)), 0.9f);
-            using var tFg = new SolidBrush(DarkPalette.WithAlpha(ttlCol, alpha255));
+            var pillBg = DarkPalette.Blend(ttlCol, DarkPalette.HudBg, tBg.Color.A / 255f);
+            using var tFg = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.ReadableText(ttlCol, pillBg), alpha255));
             using var sfC = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
             DarkPalette.FillRoundedRect(g, tBg, ttlRect, ttlPillH * 0.5f);
             DarkPalette.DrawRoundedRect(g, tPen, ttlRect, ttlPillH * 0.5f);
             g.DrawString(ttlShort, ttlFont, tFg, ttlRect, sfC);
         }
 
-        string savedOnly = $"省 {ModelPricingService.FormatUsd(savedUsd)}";
+        string savedOnly = ModelPricingService.FormatUsd(savedUsd);
         Color savedCol = savedUsd > 0.004 ? DarkPalette.CacheHigh : DarkPalette.TextSecondary;
-        using (var saveFont = DarkPalette.CreateUiPixelFont(10.2f, dpi, FontStyle.Bold))
-        using (var saveBrush = new SolidBrush(DarkPalette.WithAlpha(savedCol, alpha255)))
+        using (var saveFont = DarkPalette.CreateMonoPixelFont(12f, dpi, FontStyle.Bold))
+        using (var saveBrush = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.ReadableText(savedCol, DarkPalette.HudBg), alpha255)))
         {
-            float saveRight = area.Right - padX - ttlPillW - DarkPalette.Sf(5.5f, dpi);
-            float saveLeft = padX + contentW * 0.42f;
-            g.DrawString(savedOnly, saveFont, saveBrush, new RectangleF(saveLeft, valRowY, Math.Max(30f, saveRight - saveLeft), valH), sfR);
+            g.DrawString(savedOnly, saveFont, saveBrush, new RectangleF(savedLeft, valRowY, savedRight - savedLeft, valH), sfR);
         }
 
         // ==================== 详情行 3：实时速率 + 24h 趋势微折线 ====================
@@ -2177,20 +2233,20 @@ public sealed class FloatingCapsuleForm : Form
 
         float boxPadX = DarkPalette.Sf(8f, dpi);
         float burnW = DarkPalette.Sf(112f, dpi);
-        using (var tinyFont = DarkPalette.CreateUiPixelFont(8.8f, dpi, FontStyle.Regular))
-        using (var mutBrush = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.TextMuted, alpha255)))
+        using (var tinyFont = DarkPalette.CreateUiPixelFont(11f, dpi, FontStyle.Regular))
+        using (var mutBrush = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.TextSecondary, alpha255)))
         {
-            g.DrawString("实时速率趋势", tinyFont, mutBrush, new RectangleF(sparkBox.X + boxPadX, sparkBox.Y + DarkPalette.Sf(3.5f, dpi), burnW, DarkPalette.Sf(11f, dpi)), sfL);
+            g.DrawString("实时速率", tinyFont, mutBrush, new RectangleF(sparkBox.X + boxPadX, sparkBox.Y + DarkPalette.Sf(2.0f, dpi), burnW, DarkPalette.Sf(14f, dpi)), sfL);
         }
 
         bool isBurning = burnRate >= 100.0;
         string burnText = isBurning
             ? $"{TokenAggregatorService.FormatTokens((long)Math.Round(burnRate), _unitMode)} tok/min"
-            : "当前空闲";
+            : snap?.Analytics is null ? "—" : burnRate > 0 ? "<100 tok/min" : "0 tok/min";
         Color burnCol = isBurning ? DarkPalette.WarningAmber : DarkPalette.TextSecondary;
         using (var burnFont = ContainsCjk(burnText)
-            ? DarkPalette.CreateUiPixelFont(10.2f, dpi, FontStyle.Bold)
-            : DarkPalette.CreateMonoPixelFont(10.2f, dpi, FontStyle.Bold))
+            ? DarkPalette.CreateUiPixelFont(11f, dpi, FontStyle.Bold)
+            : DarkPalette.CreateMonoPixelFont(11f, dpi, FontStyle.Bold))
         using (var burnBrush = new SolidBrush(DarkPalette.WithAlpha(burnCol, alpha255)))
         {
             g.DrawString(burnText, burnFont, burnBrush, new RectangleF(sparkBox.X + boxPadX, sparkBox.Y + DarkPalette.Sf(15f, dpi), burnW + DarkPalette.Sf(12f, dpi), DarkPalette.Sf(15f, dpi)), sfL);

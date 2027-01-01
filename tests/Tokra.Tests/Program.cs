@@ -62,6 +62,21 @@ internal static partial class Program
             ("33. BudgetThresholdsAndProbeHistory", TestAlertsAsync),
             ("34. Header_MinimumWidthAndAllRanges", TestNarrowHeaderAsync),
             ("35. Codex_LargeAppendAndBoundaryRewrite", TestLargeAppendAsync),
+            ("36. Shell_DatePresetsCustomCrossYearPersistenceAndConcurrentSelection", TestDatePresetsCustomAndConcurrentSelectionAsync),
+            ("37. EdgeCases_MidnightZeroTodayFullCacheSmallCostAndFreePricing", TestMidnightZeroTodaySmallCostAndFreePricingAsync),
+            ("38. Projects_SameNameDifferentPathsTrendZeroFillAndUnattributed", TestSameNameProjectsTrendAndUnattributedAsync),
+            ("39. BudgetAndHud_ToolFilterIsolationAndSingleNotify", TestBudgetAndHudToolFilterIsolationAsync),
+            ("40. SettingsExportAndHealth_CorruptGuardNoCliTrendXlsxAndReopenThemes", TestSettingsExportHealthAndLifecycleAsync),
+            ("41. Layout_RealShowPathOverviewFullWidthAndTabRoundTrip", TestRealShowPathOverviewFullWidthAndTabRoundTripAsync),
+            ("42. Heatmap_364DaysZeroMiss_RangeTopSavingModel_AndZstAlert", TestHeatmap364DaysRangeTopModelAndZstAlertAsync),
+            ("43. SettingsStore_CorruptJsonGuardAndBackupOverwrite", TestSettingsStoreCorruptJsonGuardAndBackupAsync),
+            ("44. ModelHealth_ReplayIsolation_ShrinkNoDowngrade_EffortCheck_SlidingWindow", TestModelHealthReplayShrinkEffortAndSlidingWindowAsync),
+            ("45. ExportAndSettings_HighDpiScroll_NonCodexFilter_AllTimeXlsx_PrecisionAndCredGuard", TestExportHighDpiAllTimeAndSettingsPrecisionCredGuardAsync),
+            ("46. OverviewAndProjects_TinyUsdPrecision_NoInputHitRateGuard_Over100Context", TestTinyUsdNoInputHitRateAndOver100ContextAsync),
+            ("47. ShareCard_SevenEmbeddedAnimationsAndTransparentFallbacks", TestShareCardCharactersAsync),
+            ("48. ShareCard_DailyLevelBoundariesAndCap", TestShareCardLevelsAsync),
+            ("49. ShareCard_IndependentDailyTotalManualPreviewAndMidnight", TestShareCardDailyBindingAsync),
+            ("50. GitHubUpdateChecker_NewerStableReleaseAndSilentFailures", TestGitHubUpdateCheckerAsync),
         };
 
         foreach (var (name, action) in tests)

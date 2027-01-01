@@ -67,38 +67,38 @@ public sealed record ThemePalette(
 
 public static class DarkPalette
 {
-    // 主题 1：曜石赛博 (Obsidian Cyber — 对齐原型 --theme="obsidian")
+    // 主题 1：曜石赛博 (Obsidian Cyber — 商业级深空蓝黑，精细明度阶梯与高对比文字)
     private static readonly ThemePalette ObsidianPalette = new(
         Skin: AppThemeSkin.Obsidian,
         DisplayName: "曜石赛博",
         FullLabel: "曜石赛博 · 默认暗夜",
         IsLight: false,
         PreviewDot: Color.FromArgb(0x81, 0x8C, 0xF8),
-        WindowBg: Color.FromArgb(0x08, 0x0C, 0x14),
+        WindowBg: Color.FromArgb(0x07, 0x0B, 0x13),
         HeaderBg: Color.FromArgb(0x0B, 0x10, 0x1C),
-        Surface: Color.FromArgb(0x0F, 0x16, 0x26),
+        Surface: Color.FromArgb(0x0F, 0x17, 0x27),
         SurfaceAlt: Color.FromArgb(0x0C, 0x12, 0x1F),
-        SurfaceElevated: Color.FromArgb(0x14, 0x1E, 0x34),
-        SurfaceHover: Color.FromArgb(0x16, 0x21, 0x38),
-        SurfaceSelected: Color.FromArgb(0x16, 0x28, 0x4A),
-        SurfacePressed: Color.FromArgb(0x1B, 0x31, 0x59),
-        SubtleBg: Color.FromArgb(0x11, 0x17, 0x24),
-        SubtleHover: Color.FromArgb(0x19, 0x22, 0x34),
-        PillActiveBg: Color.FromArgb(0x15, 0x27, 0x4A),
-        PillActiveText: Color.FromArgb(0x60, 0x9C, 0xFF),
-        PillActiveBorder: Color.FromArgb(0x2A, 0x4E, 0x8F),
-        BorderApp: Color.FromArgb(0x1E, 0x26, 0x36),
-        Border: Color.FromArgb(0x1C, 0x24, 0x34),
-        BorderHover: Color.FromArgb(0x2F, 0x55, 0x97),
-        BorderSubtle: Color.FromArgb(0x15, 0x1C, 0x2B),
-        TextPrimary: Color.FromArgb(0xF1, 0xF5, 0xF9),
-        TextSecondary: Color.FromArgb(0x94, 0xA3, 0xB8),
-        TextMuted: Color.FromArgb(0x64, 0x74, 0x8B),
+        SurfaceElevated: Color.FromArgb(0x16, 0x21, 0x38),
+        SurfaceHover: Color.FromArgb(0x18, 0x24, 0x3C),
+        SurfaceSelected: Color.FromArgb(0x17, 0x2A, 0x4E),
+        SurfacePressed: Color.FromArgb(0x1C, 0x33, 0x5D),
+        SubtleBg: Color.FromArgb(0x12, 0x19, 0x28),
+        SubtleHover: Color.FromArgb(0x1B, 0x25, 0x3A),
+        PillActiveBg: Color.FromArgb(0x16, 0x29, 0x4E),
+        PillActiveText: Color.FromArgb(0x6C, 0xA6, 0xFF),
+        PillActiveBorder: Color.FromArgb(0x2E, 0x56, 0x9E),
+        BorderApp: Color.FromArgb(0x22, 0x2D, 0x42),
+        Border: Color.FromArgb(0x26, 0x33, 0x48),
+        BorderHover: Color.FromArgb(0x36, 0x60, 0xAA),
+        BorderSubtle: Color.FromArgb(0x16, 0x1E, 0x2E),
+        TextPrimary: Color.FromArgb(0xF3, 0xF6, 0xFB),
+        TextSecondary: Color.FromArgb(0xB1, 0xC1, 0xD7),
+        TextMuted: Color.FromArgb(0x92, 0xA5, 0xBF),
         ToolAntigravity: Color.FromArgb(0x4F, 0x8C, 0xFF),
         ToolCodex: Color.FromArgb(0x10, 0xB9, 0x81),
         ToolDsh: Color.FromArgb(0xF5, 0x9E, 0x0B),
         ToolClaudeCode: Color.FromArgb(0xFB, 0x71, 0x85),
-        AccentThink: Color.FromArgb(0xA8, 0x55, 0xF7),
+        AccentThink: Color.FromArgb(0xC0, 0x84, 0xFC),
         CyanAccent: Color.FromArgb(0x22, 0xD3, 0xEE),
         CacheHigh: Color.FromArgb(0x34, 0xD3, 0x99),
         CacheMedium: Color.FromArgb(0x60, 0xA5, 0xFA),
@@ -107,48 +107,48 @@ public static class DarkPalette
         LiveGreen: Color.FromArgb(0x34, 0xD3, 0x99),
         WarningAmber: Color.FromArgb(0xFB, 0xBF, 0x24),
         DangerRed: Color.FromArgb(0xEF, 0x44, 0x44),
-        TrackBg: Color.FromArgb(0x1B, 0x24, 0x36),
+        TrackBg: Color.FromArgb(0x1C, 0x26, 0x3A),
         CacheReadText: Color.FromArgb(0x6E, 0xE7, 0xB7),
-        HudBg: Color.FromArgb(0x0B, 0x10, 0x1D),
+        HudBg: Color.FromArgb(0x0B, 0x11, 0x1F),
         CardRadius: 14f,
         ControlRadius: 9f,
         ShowAurora: true,
-        AuroraPrimary: Color.FromArgb(38, 0x4F, 0x46, 0xE5),
-        AuroraSecondary: Color.FromArgb(30, 0x06, 0xB6, 0xD4),
-        AuroraTertiary: Color.FromArgb(20, 0xF5, 0x9E, 0x0B),
+        AuroraPrimary: Color.FromArgb(36, 0x4F, 0x46, 0xE5),
+        AuroraSecondary: Color.FromArgb(28, 0x06, 0xB6, 0xD4),
+        AuroraTertiary: Color.FromArgb(18, 0xF5, 0x9E, 0x0B),
         ShowDotGrid: false,
         DotGridColor: Color.Transparent,
         ShowHudCorners: false,
         HudCornerTopLeft: Color.Transparent,
         HudCornerBottomRight: Color.Transparent);
 
-    // 主题 2：极客终端 (Terminal HUD — 对齐原型 --theme="terminal")
+    // 主题 2：极客终端 (Terminal HUD — 精炼翠绿矩阵，高锐度边界与 HUD 角标)
     private static readonly ThemePalette TerminalPalette = new(
         Skin: AppThemeSkin.Terminal,
         DisplayName: "极客终端",
         FullLabel: "极客终端 · HUD 网格",
         IsLight: false,
         PreviewDot: Color.FromArgb(0x34, 0xD3, 0x99),
-        WindowBg: Color.FromArgb(0x05, 0x07, 0x09),
-        HeaderBg: Color.FromArgb(0x06, 0x0A, 0x0C),
-        Surface: Color.FromArgb(0x08, 0x0E, 0x10),
-        SurfaceAlt: Color.FromArgb(0x06, 0x0B, 0x0D),
-        SurfaceElevated: Color.FromArgb(0x0C, 0x16, 0x18),
-        SurfaceHover: Color.FromArgb(0x0E, 0x1B, 0x1E),
-        SurfaceSelected: Color.FromArgb(0x0B, 0x2B, 0x22),
-        SurfacePressed: Color.FromArgb(0x0F, 0x38, 0x2D),
-        SubtleBg: Color.FromArgb(0x07, 0x14, 0x11),
-        SubtleHover: Color.FromArgb(0x0C, 0x22, 0x1D),
-        PillActiveBg: Color.FromArgb(0x0A, 0x2B, 0x22),
-        PillActiveText: Color.FromArgb(0x34, 0xD3, 0x99),
-        PillActiveBorder: Color.FromArgb(0x16, 0x6A, 0x52),
-        BorderApp: Color.FromArgb(0x16, 0x65, 0x4E),
-        Border: Color.FromArgb(0x13, 0x52, 0x40),
-        BorderHover: Color.FromArgb(0x22, 0xB8, 0xCF),
-        BorderSubtle: Color.FromArgb(0x10, 0x3B, 0x30),
-        TextPrimary: Color.FromArgb(0xE2, 0xFD, 0xF4),
-        TextSecondary: Color.FromArgb(0x90, 0xDF, 0xBF),
-        TextMuted: Color.FromArgb(0x74, 0xB0, 0x9B),
+        WindowBg: Color.FromArgb(0x05, 0x08, 0x0A),
+        HeaderBg: Color.FromArgb(0x06, 0x0B, 0x0D),
+        Surface: Color.FromArgb(0x09, 0x11, 0x14),
+        SurfaceAlt: Color.FromArgb(0x07, 0x0D, 0x0F),
+        SurfaceElevated: Color.FromArgb(0x0E, 0x1A, 0x1D),
+        SurfaceHover: Color.FromArgb(0x10, 0x1F, 0x22),
+        SurfaceSelected: Color.FromArgb(0x0C, 0x2E, 0x25),
+        SurfacePressed: Color.FromArgb(0x10, 0x3B, 0x30),
+        SubtleBg: Color.FromArgb(0x08, 0x16, 0x13),
+        SubtleHover: Color.FromArgb(0x0E, 0x26, 0x20),
+        PillActiveBg: Color.FromArgb(0x0B, 0x2F, 0x25),
+        PillActiveText: Color.FromArgb(0x3E, 0xDF, 0xA6),
+        PillActiveBorder: Color.FromArgb(0x19, 0x76, 0x5B),
+        BorderApp: Color.FromArgb(0x19, 0x6F, 0x57),
+        Border: Color.FromArgb(0x15, 0x5B, 0x47),
+        BorderHover: Color.FromArgb(0x28, 0xC4, 0xDA),
+        BorderSubtle: Color.FromArgb(0x11, 0x41, 0x34),
+        TextPrimary: Color.FromArgb(0xE6, 0xFE, 0xF6),
+        TextSecondary: Color.FromArgb(0x98, 0xE4, 0xC6),
+        TextMuted: Color.FromArgb(0x79, 0xB7, 0xA2),
         ToolAntigravity: Color.FromArgb(0x4F, 0x8C, 0xFF),
         ToolCodex: Color.FromArgb(0x10, 0xB9, 0x81),
         ToolDsh: Color.FromArgb(0xF5, 0x9E, 0x0B),
@@ -162,9 +162,9 @@ public static class DarkPalette
         LiveGreen: Color.FromArgb(0x10, 0xB9, 0x81),
         WarningAmber: Color.FromArgb(0xFB, 0xBF, 0x24),
         DangerRed: Color.FromArgb(0xF8, 0x71, 0x71),
-        TrackBg: Color.FromArgb(0x0C, 0x24, 0x1F),
+        TrackBg: Color.FromArgb(0x0D, 0x28, 0x22),
         CacheReadText: Color.FromArgb(0x6E, 0xE7, 0xB7),
-        HudBg: Color.FromArgb(0x05, 0x0B, 0x0B),
+        HudBg: Color.FromArgb(0x06, 0x0C, 0x0C),
         CardRadius: 3f,
         ControlRadius: 4f,
         ShowAurora: true,
@@ -172,38 +172,38 @@ public static class DarkPalette
         AuroraSecondary: Color.FromArgb(14, 0x06, 0xB6, 0xD4),
         AuroraTertiary: Color.FromArgb(0, 0, 0, 0),
         ShowDotGrid: true,
-        DotGridColor: Color.FromArgb(46, 0x10, 0xB9, 0x81),
+        DotGridColor: Color.FromArgb(44, 0x10, 0xB9, 0x81),
         ShowHudCorners: true,
         HudCornerTopLeft: Color.FromArgb(0x34, 0xD3, 0x99),
         HudCornerBottomRight: Color.FromArgb(0x22, 0xD3, 0xEE));
 
-    // 主题 3：晨纸 (Morning Paper — 极简浅白高对比度)
+    // 主题 3：晨纸 (Morning Paper — 清爽商业级浅白，立体纸面层叠与高可读对比)
     private static readonly ThemePalette PaperPalette = new(
         Skin: AppThemeSkin.Paper,
         DisplayName: "晨纸",
         FullLabel: "晨纸 · 极简浅白",
         IsLight: true,
-        PreviewDot: Color.FromArgb(0x94, 0xA3, 0xB8),
-        WindowBg: Color.FromArgb(0xF6, 0xF7, 0xFB),
+        PreviewDot: Color.FromArgb(0x25, 0x63, 0xEB),
+        WindowBg: Color.FromArgb(0xF3, 0xF5, 0xFA),
         HeaderBg: Color.FromArgb(0xFF, 0xFF, 0xFF),
         Surface: Color.FromArgb(0xFF, 0xFF, 0xFF),
         SurfaceAlt: Color.FromArgb(0xF8, 0xFA, 0xFC),
         SurfaceElevated: Color.FromArgb(0xFF, 0xFF, 0xFF),
-        SurfaceHover: Color.FromArgb(0xF1, 0xF4, 0xF9),
-        SurfaceSelected: Color.FromArgb(0xEB, 0xF2, 0xFF),
-        SurfacePressed: Color.FromArgb(0xDB, 0xEA, 0xFE),
+        SurfaceHover: Color.FromArgb(0xF1, 0xF5, 0xFB),
+        SurfaceSelected: Color.FromArgb(0xE8, 0xF1, 0xFF),
+        SurfacePressed: Color.FromArgb(0xDA, 0xE8, 0xFE),
         SubtleBg: Color.FromArgb(0xF1, 0xF4, 0xF9),
-        SubtleHover: Color.FromArgb(0xE5, 0xEA, 0xF2),
-        PillActiveBg: Color.FromArgb(0xEB, 0xF2, 0xFF),
-        PillActiveText: Color.FromArgb(0x25, 0x63, 0xEB),
+        SubtleHover: Color.FromArgb(0xE5, 0xEB, 0xF4),
+        PillActiveBg: Color.FromArgb(0xEA, 0xF2, 0xFF),
+        PillActiveText: Color.FromArgb(0x1D, 0x4E, 0xD8),
         PillActiveBorder: Color.FromArgb(0x93, 0xC5, 0xFD),
-        BorderApp: Color.FromArgb(0xCB, 0xD5, 0xE1),
-        Border: Color.FromArgb(0xD5, 0xDC, 0xE8),
-        BorderHover: Color.FromArgb(0x60, 0x9C, 0xFF),
-        BorderSubtle: Color.FromArgb(0xE5, 0xEA, 0xF3),
+        BorderApp: Color.FromArgb(0xC9, 0xD4, 0xE3),
+        Border: Color.FromArgb(0xD8, 0xE0, 0xEC),
+        BorderHover: Color.FromArgb(0x5B, 0x96, 0xF5),
+        BorderSubtle: Color.FromArgb(0xE6, 0xEC, 0xF4),
         TextPrimary: Color.FromArgb(0x0F, 0x17, 0x2A),
         TextSecondary: Color.FromArgb(0x47, 0x55, 0x69),
-        TextMuted: Color.FromArgb(0x5B, 0x6B, 0x82),
+        TextMuted: Color.FromArgb(0x53, 0x61, 0x76),
         ToolAntigravity: Color.FromArgb(0x3B, 0x7A, 0xF0),
         ToolCodex: Color.FromArgb(0x0D, 0x94, 0x68),
         ToolDsh: Color.FromArgb(0xC2, 0x6D, 0x0E),
@@ -232,33 +232,33 @@ public static class DarkPalette
         HudCornerTopLeft: Color.Transparent,
         HudCornerBottomRight: Color.Transparent);
 
-    // 主题 4：青雾 · 柔暗（保留原皮肤并升级适配新 Bento 视觉令牌）
+    // 主题 4：青雾 · 松石柔暗（静谧深海灰青，清晰卡面浮起感）
     private static readonly ThemePalette SlateMistPalette = new(
         Skin: AppThemeSkin.SlateMist,
         DisplayName: "青雾",
         FullLabel: "青雾 · 松石柔暗",
         IsLight: false,
         PreviewDot: Color.FromArgb(0x38, 0xBD, 0xF8),
-        WindowBg: Color.FromArgb(0x15, 0x1D, 0x24),
-        HeaderBg: Color.FromArgb(0x19, 0x22, 0x2B),
-        Surface: Color.FromArgb(0x1E, 0x28, 0x32),
-        SurfaceAlt: Color.FromArgb(0x1A, 0x23, 0x2C),
-        SurfaceElevated: Color.FromArgb(0x24, 0x30, 0x3C),
-        SurfaceHover: Color.FromArgb(0x26, 0x33, 0x40),
-        SurfaceSelected: Color.FromArgb(0x22, 0x3B, 0x4E),
-        SurfacePressed: Color.FromArgb(0x2B, 0x47, 0x5C),
-        SubtleBg: Color.FromArgb(0x1B, 0x25, 0x2F),
-        SubtleHover: Color.FromArgb(0x24, 0x31, 0x3E),
-        PillActiveBg: Color.FromArgb(0x1F, 0x3B, 0x4F),
-        PillActiveText: Color.FromArgb(0x56, 0xCC, 0xFA),
-        PillActiveBorder: Color.FromArgb(0x32, 0x6F, 0x91),
-        BorderApp: Color.FromArgb(0x32, 0x43, 0x52),
-        Border: Color.FromArgb(0x2D, 0x3C, 0x4B),
-        BorderHover: Color.FromArgb(0x47, 0x68, 0x82),
-        BorderSubtle: Color.FromArgb(0x23, 0x31, 0x3E),
-        TextPrimary: Color.FromArgb(0xE7, 0xF0, 0xF3),
-        TextSecondary: Color.FromArgb(0x99, 0xAE, 0xB9),
-        TextMuted: Color.FromArgb(0x6E, 0x84, 0x92),
+        WindowBg: Color.FromArgb(0x12, 0x1A, 0x21),
+        HeaderBg: Color.FromArgb(0x16, 0x20, 0x28),
+        Surface: Color.FromArgb(0x1C, 0x27, 0x31),
+        SurfaceAlt: Color.FromArgb(0x18, 0x22, 0x2B),
+        SurfaceElevated: Color.FromArgb(0x23, 0x31, 0x3E),
+        SurfaceHover: Color.FromArgb(0x26, 0x35, 0x43),
+        SurfaceSelected: Color.FromArgb(0x21, 0x3C, 0x50),
+        SurfacePressed: Color.FromArgb(0x2A, 0x49, 0x60),
+        SubtleBg: Color.FromArgb(0x1A, 0x25, 0x2F),
+        SubtleHover: Color.FromArgb(0x24, 0x32, 0x40),
+        PillActiveBg: Color.FromArgb(0x1E, 0x3C, 0x52),
+        PillActiveText: Color.FromArgb(0x62, 0xD0, 0xFC),
+        PillActiveBorder: Color.FromArgb(0x34, 0x75, 0x99),
+        BorderApp: Color.FromArgb(0x33, 0x46, 0x56),
+        Border: Color.FromArgb(0x2E, 0x3F, 0x4F),
+        BorderHover: Color.FromArgb(0x4A, 0x6E, 0x8A),
+        BorderSubtle: Color.FromArgb(0x23, 0x32, 0x40),
+        TextPrimary: Color.FromArgb(0xEB, 0xF3, 0xF6),
+        TextSecondary: Color.FromArgb(0xA1, 0xB6, 0xC2),
+        TextMuted: Color.FromArgb(0x94, 0xAC, 0xBB),
         ToolAntigravity: Color.FromArgb(0x60, 0xA5, 0xFA),
         ToolCodex: Color.FromArgb(0x2D, 0xD4, 0xBF),
         ToolDsh: Color.FromArgb(0xFB, 0xBF, 0x24),
@@ -272,14 +272,14 @@ public static class DarkPalette
         LiveGreen: Color.FromArgb(0x34, 0xD3, 0x99),
         WarningAmber: Color.FromArgb(0xFB, 0xBF, 0x24),
         DangerRed: Color.FromArgb(0xF8, 0x71, 0x71),
-        TrackBg: Color.FromArgb(0x27, 0x35, 0x42),
+        TrackBg: Color.FromArgb(0x27, 0x36, 0x44),
         CacheReadText: Color.FromArgb(0x7D, 0xD3, 0xFC),
-        HudBg: Color.FromArgb(0x1A, 0x24, 0x2D),
+        HudBg: Color.FromArgb(0x18, 0x23, 0x2C),
         CardRadius: 14f,
         ControlRadius: 9f,
         ShowAurora: true,
-        AuroraPrimary: Color.FromArgb(26, 0x0E, 0xA5, 0xE9),
-        AuroraSecondary: Color.FromArgb(20, 0x14, 0xB8, 0xA6),
+        AuroraPrimary: Color.FromArgb(24, 0x0E, 0xA5, 0xE9),
+        AuroraSecondary: Color.FromArgb(18, 0x14, 0xB8, 0xA6),
         AuroraTertiary: Color.FromArgb(0, 0, 0, 0),
         ShowDotGrid: false,
         DotGridColor: Color.Transparent,
@@ -287,33 +287,33 @@ public static class DarkPalette
         HudCornerTopLeft: Color.Transparent,
         HudCornerBottomRight: Color.Transparent);
 
-    // 主题 5：暖沙 · 暖浅（保留原皮肤并升级适配新 Bento 视觉令牌）
+    // 主题 5：暖沙 · 燕麦暖浅（温和护眼宣纸，高辨识度暖棕层次）
     private static readonly ThemePalette WarmSandPalette = new(
         Skin: AppThemeSkin.WarmSand,
         DisplayName: "暖沙",
         FullLabel: "暖沙 · 燕麦暖浅",
         IsLight: true,
         PreviewDot: Color.FromArgb(0xC2, 0x6D, 0x1F),
-        WindowBg: Color.FromArgb(0xF5, 0xF1, 0xE9),
+        WindowBg: Color.FromArgb(0xF3, 0xEF, 0xE6),
         HeaderBg: Color.FromArgb(0xFD, 0xFB, 0xF7),
         Surface: Color.FromArgb(0xFD, 0xFB, 0xF7),
-        SurfaceAlt: Color.FromArgb(0xF9, 0xF5, 0xEE),
+        SurfaceAlt: Color.FromArgb(0xF8, 0xF4, 0xEC),
         SurfaceElevated: Color.FromArgb(0xFF, 0xFF, 0xFF),
         SurfaceHover: Color.FromArgb(0xEF, 0xE8, 0xDC),
-        SurfaceSelected: Color.FromArgb(0xF2, 0xE5, 0xD0),
-        SurfacePressed: Color.FromArgb(0xE8, 0xD6, 0xBA),
-        SubtleBg: Color.FromArgb(0xF2, 0xEC, 0xE1),
-        SubtleHover: Color.FromArgb(0xE9, 0xE0, 0xD1),
+        SurfaceSelected: Color.FromArgb(0xF2, 0xE4, 0xCE),
+        SurfacePressed: Color.FromArgb(0xE8, 0xD5, 0xB8),
+        SubtleBg: Color.FromArgb(0xF1, 0xEB, 0xDF),
+        SubtleHover: Color.FromArgb(0xE8, 0xDF, 0xCF),
         PillActiveBg: Color.FromArgb(0xF4, 0xE4, 0xCC),
-        PillActiveText: Color.FromArgb(0xA8, 0x56, 0x12),
-        PillActiveBorder: Color.FromArgb(0xD9, 0xA4, 0x6A),
-        BorderApp: Color.FromArgb(0xDC, 0xD2, 0xC0),
-        Border: Color.FromArgb(0xE4, 0xDB, 0xCB),
-        BorderHover: Color.FromArgb(0xCA, 0x9C, 0x6C),
-        BorderSubtle: Color.FromArgb(0xEE, 0xE7, 0xDA),
-        TextPrimary: Color.FromArgb(0x26, 0x21, 0x1C),
-        TextSecondary: Color.FromArgb(0x63, 0x59, 0x4E),
-        TextMuted: Color.FromArgb(0x88, 0x7C, 0x6E),
+        PillActiveText: Color.FromArgb(0x9E, 0x4E, 0x0E),
+        PillActiveBorder: Color.FromArgb(0xD6, 0x9E, 0x63),
+        BorderApp: Color.FromArgb(0xD8, 0xCD, 0xBA),
+        Border: Color.FromArgb(0xE2, 0xD9, 0xC8),
+        BorderHover: Color.FromArgb(0xC8, 0x97, 0x66),
+        BorderSubtle: Color.FromArgb(0xEC, 0xE5, 0xD7),
+        TextPrimary: Color.FromArgb(0x24, 0x1F, 0x1A),
+        TextSecondary: Color.FromArgb(0x5E, 0x54, 0x49),
+        TextMuted: Color.FromArgb(0x69, 0x5E, 0x51),
         ToolAntigravity: Color.FromArgb(0x4F, 0x63, 0xD8),
         ToolCodex: Color.FromArgb(0x0F, 0x8A, 0x7B),
         ToolDsh: Color.FromArgb(0xC2, 0x6D, 0x1F),
@@ -327,7 +327,7 @@ public static class DarkPalette
         LiveGreen: Color.FromArgb(0x15, 0x80, 0x3D),
         WarningAmber: Color.FromArgb(0xB4, 0x53, 0x09),
         DangerRed: Color.FromArgb(0xB9, 0x1C, 0x1C),
-        TrackBg: Color.FromArgb(0xE7, 0xDF, 0xD2),
+        TrackBg: Color.FromArgb(0xE6, 0xDE, 0xD0),
         CacheReadText: Color.FromArgb(0x16, 0x65, 0x34),
         HudBg: Color.FromArgb(0xFD, 0xFB, 0xF7),
         CardRadius: 14f,
@@ -407,12 +407,79 @@ public static class DarkPalette
     public static Color CacheLow => _current.CacheLow;
 
     public static Color Accent => _current.Accent;
+
+    private static double Luminance(Color c)
+    {
+        static double Linear(double channel) => channel <= .04045
+            ? channel / 12.92 : Math.Pow((channel + .055) / 1.055, 2.4);
+        return .2126 * Linear(c.R / 255d) + .7152 * Linear(c.G / 255d) + .0722 * Linear(c.B / 255d);
+    }
+
+    // 先混合成不透明的标签底色，避免 GDI+ 的透明混色模式改变最终底色和文字对比度。
+    internal static Color BadgeFill(Color accent, Color? background = null, bool emphasized = false) =>
+        Blend(accent, background ?? Surface, emphasized ? .21f : (Current.IsLight ? .09f : .14f));
+
+    // 保持强调色的色相。只在文字和实际底色对比不足时，向高对比度前景色靠近。
+    internal static Color ReadableText(Color foreground, Color background)
+    {
+        double bg = Luminance(background) + .05;
+        bool Clear(Color c)
+        {
+            double fg = Luminance(c) + .05;
+            return Math.Max(fg, bg) >= 4.5 * Math.Min(fg, bg);
+        }
+
+        if (Clear(foreground)) return foreground;
+        var target = TextOnFill(background);
+        for (int i = 1; i < 10; i++)
+        {
+            var adjusted = Blend(target, foreground, i * .1f);
+            if (Clear(adjusted)) return adjusted;
+        }
+        return target;
+    }
+
+    // 按实际填充色选择文字颜色，悬停、按下也使用相同的对比度规则。
+    public static Color TextOnFill(Color fill)
+    {
+        var ink = Color.FromArgb(6, 16, 20);
+        double l = Luminance(fill);
+        if ((l + .05) / (Luminance(ink) + .05) >= 4.5) return ink;
+        return 1.05 / (l + .05) >= 4.5 ? Color.White : Color.Black;
+    }
     public static Color LiveGreen => _current.LiveGreen;
     public static Color WarningAmber => _current.WarningAmber;
     public static Color DangerRed => _current.DangerRed;
     public static Color TrackBg => _current.TrackBg;
     public static Color CacheReadText => _current.CacheReadText;
     public static Color HudBg => _current.HudBg;
+
+    // 壳层导航与弹出浮层派生令牌（纯新增，跟随当前 5 套主题自适应明暗层次）
+    public static Color SidebarBg => _current.Skin switch
+    {
+        AppThemeSkin.Obsidian => Color.FromArgb(0x09, 0x0E, 0x19),
+        AppThemeSkin.Terminal => Color.FromArgb(0x05, 0x0A, 0x0C),
+        AppThemeSkin.Paper => Color.FromArgb(0xFB, 0xFC, 0xFE),
+        AppThemeSkin.SlateMist => Color.FromArgb(0x14, 0x1E, 0x26),
+        AppThemeSkin.WarmSand => Color.FromArgb(0xFA, 0xF7, 0xF0),
+        _ => _current.HeaderBg
+    };
+
+    public static Color SidebarHoverBg => _current.IsLight
+        ? Blend(Accent, SidebarBg, 0.06f)
+        : SubtleHover;
+
+    public static Color SidebarActiveBg => _current.IsLight
+        ? PillActiveBg
+        : Blend(Accent, SidebarBg, 0.16f);
+
+    public static Color PopupSurfaceBg => _current.IsLight
+        ? SurfaceElevated
+        : Blend(SurfaceElevated, Surface, 0.45f);
+
+    public static Color PopupBorderColor => _current.IsLight
+        ? BorderApp
+        : Blend(BorderHover, Border, 0.35f);
 
     public static float CardRadius => _current.CardRadius;
     public static float ControlRadius => _current.ControlRadius;
@@ -655,12 +722,18 @@ public static class DarkPalette
         ThemePalette theme = _current;
         float radius = Sf(theme.CardRadius, dpi);
 
-        // 浅色主题绘制极轻底部投影增加层叠立体感
+        // 浅色主题绘制细腻双层底部投影增加纸面层叠立体感
         if (theme.IsLight)
         {
-            var shadowRect = new RectangleF(rect.X, rect.Y + Sf(2f, dpi), rect.Width, rect.Height);
-            using var shadowBrush = new SolidBrush(Color.FromArgb(hovered ? 14 : 9, 15, 23, 42));
-            FillRoundedRect(g, shadowBrush, shadowRect, radius);
+            var shadowOuter = new RectangleF(rect.X - Sf(0.5f, dpi), rect.Y + Sf(3f, dpi), rect.Width + Sf(1f, dpi), rect.Height);
+            using (var outerBrush = new SolidBrush(Color.FromArgb(hovered ? 10 : 6, 15, 23, 42)))
+            {
+                FillRoundedRect(g, outerBrush, shadowOuter, radius + Sf(0.8f, dpi));
+            }
+
+            var shadowInner = new RectangleF(rect.X, rect.Y + Sf(1.4f, dpi), rect.Width, rect.Height);
+            using var shadowBrush = new SolidBrush(Color.FromArgb(hovered ? 15 : 9, 15, 23, 42));
+            FillRoundedRect(g, shadowBrush, shadowInner, radius);
         }
 
         Color fill = customBg ?? (hovered ? theme.SurfaceElevated : theme.Surface);
@@ -671,20 +744,83 @@ public static class DarkPalette
             FillRoundedRect(g, bgBrush, rect, radius);
         }
 
-        // 暗色主题顶部 1px 玻璃高光线
-        if (!theme.IsLight && !theme.ShowHudCorners)
+        // 暗色主题顶部 1px 渐变玻璃微高光线（两端渐隐、中段柔和提亮）
+        if (!theme.IsLight && !theme.ShowHudCorners && rect.Width > 12f)
         {
             using var clip = CreateRoundedRect(rect, radius);
             GraphicsState st = g.Save();
             g.SetClip(clip);
-            using var topHighlight = new Pen(Color.FromArgb(hovered ? 26 : 16, 255, 255, 255), 1f);
-            g.DrawLine(topHighlight, rect.X + radius * 0.6f, rect.Y + 1f, rect.Right - radius * 0.6f, rect.Y + 1f);
+            float hx1 = rect.X + Math.Max(4f, radius * 0.45f);
+            float hx2 = rect.Right - Math.Max(4f, radius * 0.45f);
+            if (hx2 > hx1 + 4f)
+            {
+                int peakAlpha = hovered ? 36 : 22;
+                using var grad = new LinearGradientBrush(
+                    new PointF(hx1, rect.Y + 1f),
+                    new PointF(hx2, rect.Y + 1f),
+                    Color.FromArgb(0, 255, 255, 255),
+                    Color.FromArgb(0, 255, 255, 255));
+                grad.InterpolationColors = new ColorBlend
+                {
+                    Colors =
+                    [
+                        Color.FromArgb(0, 255, 255, 255),
+                        Color.FromArgb(peakAlpha, 255, 255, 255),
+                        Color.FromArgb(peakAlpha, 255, 255, 255),
+                        Color.FromArgb(0, 255, 255, 255)
+                    ],
+                    Positions = [0f, 0.25f, 0.75f, 1f]
+                };
+                using var topHighlight = new Pen(grad, 1f);
+                g.DrawLine(topHighlight, hx1, rect.Y + 1f, hx2, rect.Y + 1f);
+            }
             g.Restore(st);
         }
 
         using (var borderPen = new Pen(border, 1f))
         {
             DrawRoundedRect(g, borderPen, rect, radius);
+        }
+
+        if (theme.ShowHudCorners)
+        {
+            PaintHudCorners(g, rect, dpi);
+        }
+    }
+
+    /// <summary>
+    /// 统一绘制商业级弹出浮层表面（下拉菜单 / 日期范围弹层）：跟随深浅皮肤、顶部微高光与极客终端角标。
+    /// </summary>
+    public static void PaintPopupSurface(Graphics g, RectangleF rect, int dpi, bool drawBorder = true)
+    {
+        if (rect.Width <= 1f || rect.Height <= 1f)
+        {
+            return;
+        }
+
+        ConfigureHighQuality(g);
+        ThemePalette theme = _current;
+        float radius = theme.ShowHudCorners ? Sf(3f, dpi) : Sf(11f, dpi);
+
+        using (var bgBrush = new SolidBrush(PopupSurfaceBg))
+        {
+            FillRoundedRect(g, bgBrush, rect, radius);
+        }
+
+        if (!theme.IsLight && !theme.ShowHudCorners && rect.Width > 12f)
+        {
+            using var clip = CreateRoundedRect(rect, radius);
+            GraphicsState st = g.Save();
+            g.SetClip(clip);
+            using var topPen = new Pen(Color.FromArgb(26, 255, 255, 255), 1f);
+            g.DrawLine(topPen, rect.X + radius * 0.5f, rect.Y + 1f, rect.Right - radius * 0.5f, rect.Y + 1f);
+            g.Restore(st);
+        }
+
+        if (drawBorder)
+        {
+            using var bdPen = new Pen(PopupBorderColor, 1f);
+            DrawRoundedRect(g, bdPen, rect, radius);
         }
 
         if (theme.ShowHudCorners)
