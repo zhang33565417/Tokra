@@ -1455,7 +1455,7 @@ public sealed class ModelHealthPageView : Panel
             float shadowPad = DarkPalette.Current.IsLight ? 2.5f : 0f;
             if (_cliAvailable)
             {
-                return DarkPalette.S(38f + shadowPad, dpi);
+                return DarkPalette.S(24f, dpi);
             }
 
             bool compact = availableWidth < DarkPalette.S(880f, dpi);
@@ -1491,53 +1491,35 @@ public sealed class ModelHealthPageView : Panel
 
             if (_cliAvailable)
             {
-                Color tint = DarkPalette.Current.IsLight
-                    ? DarkPalette.Blend(DarkPalette.Accent, DarkPalette.Surface, 0.055f)
-                    : DarkPalette.Blend(DarkPalette.Accent, DarkPalette.Surface, 0.10f);
-                DarkPalette.PaintBentoCard(g, cardRect, dpi, hovered: false, customBg: tint);
+                // CLI 正常就绪时采用极简无外框轻提示行，避免抢占首屏视觉焦点且不与顶栏重复展示通道名
+                float rowH = Height;
+                float iconS = DarkPalette.Sf(12.5f, dpi);
+                float iconX = DarkPalette.Sf(2f, dpi);
+                float iconY = (rowH - iconS) * 0.5f;
+                DrawInfoCircleIcon(g, new RectangleF(iconX, iconY, iconS, iconS), DarkPalette.TextMuted, dpi);
 
-                float iconS = DarkPalette.Sf(14f, dpi);
-                float iconY = cardRect.Y + (cardRect.Height - iconS) * 0.5f;
-                DrawInfoCircleIcon(g, new RectangleF(padX, iconY, iconS, iconS), DarkPalette.PillActiveText, dpi);
+                using var textFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular);
+                using var textBrush = new SolidBrush(DarkPalette.TextSecondary);
 
-                using var textFont = DarkPalette.CreateUiPixelFont(13f, dpi, FontStyle.Bold);
-                using var textBrush = new SolidBrush(DarkPalette.TextPrimary);
-
-                // 右侧状态微胶囊：Codex CLI 就绪 + 通道
-                string channel = _state.EffectiveConfig.ChannelDisplayLabel;
-                bool showChannel = Width >= DarkPalette.S(820f, dpi);
-                string statusText = showChannel ? $"Codex CLI 就绪 · {channel}" : "Codex CLI 就绪";
-                using var pillFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
-                float dotW = DarkPalette.Sf(12f, dpi);
-                float pillW = MeasureNoWrapWidth(g, statusText, pillFont) + dotW + DarkPalette.Sf(16f, dpi);
-                float pillH = DarkPalette.Sf(22f, dpi);
-                float maxPillW = Math.Max(DarkPalette.Sf(110f, dpi), cardRect.Width * 0.42f);
-                pillW = Math.Min(pillW, maxPillW);
-                _statusPillRect = new RectangleF(cardRect.Right - padX - pillW, cardRect.Y + (cardRect.Height - pillH) * 0.5f, pillW, pillH);
+                const string statusText = "Codex CLI 就绪";
+                float dotD = DarkPalette.Sf(5.5f, dpi);
+                float statusTextW = MeasureNoWrapWidth(g, statusText, textFont);
+                float statusW = dotD + DarkPalette.Sf(6f, dpi) + statusTextW;
+                _statusPillRect = new RectangleF(Width - statusW - DarkPalette.Sf(2f, dpi), 0f, statusW, rowH);
 
                 Color readyCol = DarkPalette.Current.IsLight ? DarkPalette.CacheHigh : DarkPalette.LiveGreen;
-                Color readyBg = DarkPalette.BadgeFill(readyCol);
-                using (var pbg = new SolidBrush(readyBg))
-                using (var pbd = new Pen(DarkPalette.WithAlpha(readyCol, 115), 0.9f))
-                {
-                    DarkPalette.FillRoundedRect(g, pbg, _statusPillRect, pillH * 0.5f);
-                    DarkPalette.DrawRoundedRect(g, pbd, _statusPillRect, pillH * 0.5f);
-                }
-
-                float d = DarkPalette.Sf(5.5f, dpi);
                 using (var db = new SolidBrush(readyCol))
                 {
-                    g.FillEllipse(db, _statusPillRect.X + DarkPalette.Sf(8f, dpi), _statusPillRect.Y + (pillH - d) * 0.5f, d, d);
+                    g.FillEllipse(db, _statusPillRect.X, (rowH - dotD) * 0.5f, dotD, dotD);
                 }
-                using (var pfg = new SolidBrush(DarkPalette.ReadableText(readyCol, readyBg)))
+                using (var sb = new SolidBrush(DarkPalette.TextSecondary))
                 {
-                    float txPill = _statusPillRect.X + DarkPalette.Sf(17f, dpi);
-                    g.DrawString(statusText, pillFont, pfg, new RectangleF(txPill, _statusPillRect.Y, Math.Max(20f, _statusPillRect.Right - txPill - DarkPalette.Sf(6f, dpi)), pillH), sfL);
+                    g.DrawString(statusText, textFont, sb, new RectangleF(_statusPillRect.X + dotD + DarkPalette.Sf(6f, dpi), 0f, statusTextW + 4f, rowH), sfL);
                 }
 
-                float textX = padX + iconS + DarkPalette.Sf(8f, dpi);
-                float textW = Math.Max(120f, _statusPillRect.Left - textX - DarkPalette.Sf(10f, dpi));
-                g.DrawString(PrimaryNoticeText, textFont, textBrush, new RectangleF(textX, cardRect.Y, textW, cardRect.Height), sfL);
+                float textX = iconX + iconS + DarkPalette.Sf(7f, dpi);
+                float textW = Math.Max(120f, _statusPillRect.Left - textX - DarkPalette.Sf(12f, dpi));
+                g.DrawString(PrimaryNoticeText, textFont, textBrush, new RectangleF(textX, 0f, textW, rowH), sfL);
                 return;
             }
 
@@ -2008,8 +1990,8 @@ public sealed class ModelHealthPageView : Panel
             }
 
             int cols = width >= DarkPalette.S(940f, dpi) && _visibleModels.Count >= 5 ? 5
-                : width >= DarkPalette.S(700f, dpi) ? 4
-                : width >= DarkPalette.S(580f, dpi) ? 3
+                : width >= DarkPalette.S(760f, dpi) ? 4
+                : width >= DarkPalette.S(540f, dpi) ? 3
                 : 2;
             // 行数不增加时尽量均分，避免 4 + 4 + 1 等孤立尾项。
             if (_visibleModels.Count > 0)
@@ -2019,7 +2001,7 @@ public sealed class ModelHealthPageView : Panel
             }
             float gridGap = DarkPalette.Sf(8f, dpi);
             float cardW = (width - gridGap * (cols - 1)) / cols;
-            float cardH = DarkPalette.Sf(62f, dpi);
+            float cardH = DarkPalette.Sf(42f, dpi);
 
             int count = _visibleModels.Count;
             if (count == 0)
@@ -2168,43 +2150,103 @@ public sealed class ModelHealthPageView : Panel
             }
 
             float padX = DarkPalette.Sf(10f, dpi);
-            float row1Y = rect.Y + DarkPalette.Sf(9f, dpi);
-            float row1H = DarkPalette.Sf(19f, dpi);
             float rightEdge = rect.Right - padX;
 
-            using var tagFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
+            using var statusFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
+            using var tagFont = DarkPalette.CreateUiPixelFont(11f, dpi, FontStyle.Regular);
             using var sfC = new StringFormat(StringFormat.GenericTypographic)
             {
                 Alignment = StringAlignment.Center,
                 LineAlignment = StringAlignment.Center,
                 FormatFlags = StringFormatFlags.NoWrap
             };
+            using var sfR = new StringFormat(StringFormat.GenericTypographic)
+            {
+                Alignment = StringAlignment.Far,
+                LineAlignment = StringAlignment.Center,
+                FormatFlags = StringFormatFlags.NoWrap
+            };
+            using var sfClip = new StringFormat(StringFormat.GenericTypographic)
+            {
+                Alignment = StringAlignment.Near,
+                LineAlignment = StringAlignment.Center,
+                Trimming = StringTrimming.EllipsisCharacter,
+                FormatFlags = StringFormatFlags.NoWrap
+            };
 
-            if (model.IsConfiguredDefault)
+            // 单行精简模型卡：左侧「状态/家族色点 + 模型名」，右侧仅呈现最关键的健康状态或默认/基线轻标，
+            // 冗余的窗口标称与档位数规格收进悬停 Tooltip，大幅降低模型矩阵的文字噪音。
+            string rightTag = string.Empty;
+            Color rightTagCol = DarkPalette.TextMuted;
+            bool isHealthTag = true;
+            if (isProbingThis)
             {
-                float tw = MeasureNoWrapWidth(g, "默认", tagFont) + DarkPalette.Sf(9f, dpi);
-                float th = DarkPalette.Sf(15f, dpi);
-                var tRect = new RectangleF(rightEdge - tw, row1Y + (row1H - th) * 0.5f, tw, th);
-                using (var bg = new SolidBrush(DarkPalette.SubtleBg))
-                using (var fg = new SolidBrush(DarkPalette.ReadableText(DarkPalette.TextSecondary, bg.Color)))
-                {
-                    DarkPalette.FillRoundedRect(g, bg, tRect, DarkPalette.Sf(4f, dpi));
-                    g.DrawString("默认", tagFont, fg, tRect, sfC);
-                }
-                rightEdge = tRect.Left - DarkPalette.Sf(5f, dpi);
+                rightTag = "检测中";
+                rightTagCol = DarkPalette.CyanAccent;
             }
-            else if (hasBaseline)
+            else if (latestProbeFailed && level == CodexHealthLevel.Unknown)
             {
-                float tw = MeasureNoWrapWidth(g, "基线", tagFont) + DarkPalette.Sf(9f, dpi);
-                float th = DarkPalette.Sf(15f, dpi);
-                var tRect = new RectangleF(rightEdge - tw, row1Y + (row1H - th) * 0.5f, tw, th);
-                using (var bg = new SolidBrush(DarkPalette.SubtleBg))
-                using (var fg = new SolidBrush(DarkPalette.ReadableText(DarkPalette.TextSecondary, bg.Color)))
+                rightTag = "失败";
+                rightTagCol = DarkPalette.DangerRed;
+            }
+            else if (level == CodexHealthLevel.Degraded)
+            {
+                rightTag = "异常";
+                rightTagCol = DarkPalette.DangerRed;
+            }
+            else if (level == CodexHealthLevel.Suspected)
+            {
+                rightTag = "波动";
+                rightTagCol = DarkPalette.WarningAmber;
+            }
+            else if (hv?.LatestProbe is { Succeeded: true } lp)
+            {
+                if (IsInsufficientOnlyProbe(lp))
                 {
-                    DarkPalette.FillRoundedRect(g, bg, tRect, DarkPalette.Sf(4f, dpi));
-                    g.DrawString("基线", tagFont, fg, tRect, sfC);
+                    rightTag = "缺数据";
+                    rightTagCol = DarkPalette.TextMuted;
                 }
-                rightEdge = tRect.Left - DarkPalette.Sf(5f, dpi);
+                else
+                {
+                    rightTag = lp.Verdict == CodexHealthLevel.Healthy ? "正常" : lp.Verdict == CodexHealthLevel.Suspected ? "波动" : "异常";
+                    rightTagCol = ResolveContrastAccent(ResolveHealthColor(lp.Verdict, isProbing: false));
+                }
+            }
+            else if (level == CodexHealthLevel.Healthy)
+            {
+                rightTag = "正常";
+                rightTagCol = ResolveContrastAccent(ResolveHealthColor(CodexHealthLevel.Healthy, isProbing: false));
+            }
+            else
+            {
+                isHealthTag = false;
+            }
+
+            if (isHealthTag && !string.IsNullOrEmpty(rightTag))
+            {
+                float rtw = MeasureNoWrapWidth(g, rightTag, statusFont) + DarkPalette.Sf(4f, dpi);
+                using var rtb = new SolidBrush(DarkPalette.ReadableText(rightTagCol, surface));
+                g.DrawString(rightTag, statusFont, rtb, new RectangleF(rightEdge - rtw, rect.Y, rtw, rect.Height), sfR);
+                rightEdge -= rtw + DarkPalette.Sf(5f, dpi);
+            }
+
+            string metaChip = model.IsConfiguredDefault ? "默认" : (hasBaseline && !isHealthTag ? "基线" : string.Empty);
+            if (!string.IsNullOrEmpty(metaChip))
+            {
+                float tw = MeasureNoWrapWidth(g, metaChip, tagFont) + DarkPalette.Sf(8f, dpi);
+                float th = DarkPalette.Sf(16f, dpi);
+                // 若同时已有健康状态且卡片较窄，优先保模型名可读性
+                if (!isHealthTag || rect.Width >= DarkPalette.S(205f, dpi))
+                {
+                    var tRect = new RectangleF(rightEdge - tw, rect.Y + (rect.Height - th) * 0.5f, tw, th);
+                    using (var bg = new SolidBrush(DarkPalette.SubtleBg))
+                    using (var fg = new SolidBrush(DarkPalette.ReadableText(DarkPalette.TextMuted, bg.Color)))
+                    {
+                        DarkPalette.FillRoundedRect(g, bg, tRect, DarkPalette.Sf(4f, dpi));
+                        g.DrawString(metaChip, tagFont, fg, tRect, sfC);
+                    }
+                    rightEdge = tRect.Left - DarkPalette.Sf(5f, dpi);
+                }
             }
 
             bool hasLiveHealth = isProbingThis || level != CodexHealthLevel.Unknown || latestProbeFailed;
@@ -2216,104 +2258,16 @@ public sealed class ModelHealthPageView : Panel
 
             float dotD = DarkPalette.Sf(6.5f, dpi);
             float dx = rect.X + padX;
-            float dy = row1Y + (row1H - dotD) * 0.5f;
+            float dy = rect.Y + (rect.Height - dotD) * 0.5f;
             using (var db = new SolidBrush(dotCol))
             {
                 g.FillEllipse(db, dx, dy, dotD, dotD);
             }
 
             float nameX = dx + dotD + DarkPalette.Sf(7f, dpi);
-            using var nameFont = DarkPalette.CreateUiPixelFont(13.5f, dpi, FontStyle.Bold);
+            using var nameFont = DarkPalette.CreateUiPixelFont(13f, dpi, FontStyle.Bold);
             using var nameBrush = new SolidBrush(selected ? DarkPalette.PillActiveText : DarkPalette.TextPrimary);
-            using var sfClip = new StringFormat(StringFormat.GenericTypographic)
-            {
-                Alignment = StringAlignment.Near,
-                LineAlignment = StringAlignment.Center,
-                Trimming = StringTrimming.EllipsisCharacter,
-                FormatFlags = StringFormatFlags.NoWrap
-            };
-            g.DrawString(model.DisplayName, nameFont, nameBrush, new RectangleF(nameX, row1Y, Math.Max(20f, rightEdge - nameX), row1H), sfClip);
-
-            // 第 2 行：左「窗口 + 来源短标 · N 档」，右「统一状态简标」
-            float row2Y = rect.Y + DarkPalette.Sf(33f, dpi);
-            float row2H = DarkPalette.Sf(19f, dpi);
-
-            long observedWin = hv?.Passive?.LatestContextWindow ?? 0;
-            var (refWin, refSrc) = ResolveCatalogReferenceWindow(model);
-            long dispWin = observedWin > 0 ? observedWin : refWin;
-            ContextWindowSourceKind dispSrc = observedWin > 0 ? ContextWindowSourceKind.ObservedLog : refSrc;
-
-            string winStr = dispWin > 0 ? FormatWindowK(dispWin) : "--";
-            using var winFont = DarkPalette.CreateUiPixelFont(rect.Width >= DarkPalette.S(210, dpi) ? 13 : 12, dpi, FontStyle.Regular);
-            using var subFont = DarkPalette.CreateUiPixelFont(rect.Width >= DarkPalette.S(210, dpi) ? 13 : 12, dpi);
-            float winW = MeasureNoWrapWidth(g, winStr, winFont);
-
-            // 容量和来源是属性。绿色与警示色只用于检测结果，选中态由蓝色边框标记。
-            Color winCol = DarkPalette.TextSecondary;
-            using (var wb = new SolidBrush(DarkPalette.ReadableText(winCol, surface)))
-            {
-                g.DrawString(winStr, winFont, wb, new RectangleF(rect.X + padX, row2Y, winW + 3f, row2H), sfClip);
-            }
-
-            string rightTag = string.Empty;
-            Color rightTagCol = DarkPalette.TextMuted;
-            if (isProbingThis)
-            {
-                rightTag = "检测中";
-                rightTagCol = DarkPalette.CyanAccent;
-            }
-            else if (latestProbeFailed && level == CodexHealthLevel.Unknown)
-            {
-                rightTag = "执行失败";
-                rightTagCol = DarkPalette.DangerRed;
-            }
-            else if (level == CodexHealthLevel.Degraded)
-            {
-                rightTag = ResolveHealthStatusLabel(CodexHealthLevel.Degraded);
-                rightTagCol = DarkPalette.DangerRed;
-            }
-            else if (level == CodexHealthLevel.Suspected)
-            {
-                rightTag = ResolveHealthStatusLabel(CodexHealthLevel.Suspected);
-                rightTagCol = DarkPalette.WarningAmber;
-            }
-            else if (hv?.LatestProbe is { Succeeded: true } lp)
-            {
-                if (IsInsufficientOnlyProbe(lp))
-                {
-                    rightTag = "数据不足";
-                    rightTagCol = DarkPalette.TextMuted;
-                }
-                else
-                {
-                    rightTag = $"{ResolveHealthStatusLabel(lp.Verdict)}";
-                    rightTagCol = ResolveContrastAccent(ResolveHealthColor(lp.Verdict, isProbing: false));
-                }
-            }
-            else if (level == CodexHealthLevel.Healthy)
-            {
-                rightTag = ResolveHealthStatusLabel(CodexHealthLevel.Healthy);
-                rightTagCol = ResolveContrastAccent(ResolveHealthColor(CodexHealthLevel.Healthy, isProbing: false));
-            }
-
-            float rightTagReserve = 0f;
-            if (!string.IsNullOrEmpty(rightTag))
-            {
-                float rtw = MeasureNoWrapWidth(g, rightTag, winFont) + DarkPalette.Sf(4f, dpi);
-                rightTagReserve = rtw + DarkPalette.Sf(4f, dpi);
-                using var rtb = new SolidBrush(DarkPalette.ReadableText(rightTagCol, surface));
-                using var sfR = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-                g.DrawString(rightTag, winFont, rtb, new RectangleF(rect.Right - padX - rtw, row2Y, rtw, row2H), sfR);
-            }
-
-            string srcShort = dispWin > 0 ? $" {ResolveWindowSourceShortTag(dispSrc)}" : string.Empty;
-            if (rect.Width < DarkPalette.S(215, dpi)) srcShort = srcShort.Replace("日志实测", "实测").Replace("目录标称", "标称");
-            string lvSuffix = string.IsNullOrEmpty(rightTag) ? $"{srcShort} · {model.SupportedReasoningLevels.Count} 档" : srcShort;
-            float lvX = rect.X + padX + winW + DarkPalette.Sf(3f, dpi);
-            using (var sb = new SolidBrush(DarkPalette.ReadableText(DarkPalette.TextSecondary, surface)))
-            {
-                g.DrawString(lvSuffix, subFont, sb, new RectangleF(lvX, row2Y, Math.Max(16f, rect.Right - padX - rightTagReserve - lvX), row2H), sfClip);
-            }
+            g.DrawString(model.DisplayName, nameFont, nameBrush, new RectangleF(nameX, rect.Y, Math.Max(20f, rightEdge - nameX), rect.Height), sfClip);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -2503,7 +2457,7 @@ public sealed class ModelHealthPageView : Panel
             using var titleBold = DarkPalette.CreateUiPixelFont(14f, dpi, FontStyle.Bold);
             using var actionFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
 
-            float modelBadgeW = MeasureNoWrapWidth(g, CommandTitle, titleBold) + DarkPalette.Sf(12f, dpi);
+            float modelBadgeW = MeasureNoWrapWidth(g, CommandTitle, titleBold) + DarkPalette.Sf(24f, dpi);
 
             float outerPad = DarkPalette.Sf(3f, dpi);
             float segGap = DarkPalette.Sf(2f, dpi);
@@ -2517,12 +2471,12 @@ public sealed class ModelHealthPageView : Panel
 
             string probeText = BuildProbeText();
             float iconReserve = (_state.IsAnyProbing || !_cliAvailable) ? 0f : DarkPalette.Sf(16f, dpi);
-            float probeW = Math.Max(DarkPalette.Sf(146f, dpi), MeasureNoWrapWidth(g, probeText, actionFont) + iconReserve + DarkPalette.Sf(28f, dpi));
+            float probeW = Math.Max(DarkPalette.Sf(114f, dpi), MeasureNoWrapWidth(g, probeText, actionFont) + iconReserve + DarkPalette.Sf(28f, dpi));
             float cancelW = _state.IsAnyProbing ? DarkPalette.Sf(58f, dpi) : 0f;
             float btnGap = DarkPalette.Sf(8f, dpi);
             float rightActionsW = probeW + (cancelW > 0 ? btnGap + cancelW : 0f);
 
-            float effortLabelW = DarkPalette.Sf(62f, dpi);
+            float effortLabelW = DarkPalette.Sf(38f, dpi);
             float singleRowNeed = padX * 2f + modelBadgeW + DarkPalette.Sf(18f, dpi) + effortLabelW + trackW + DarkPalette.Sf(16f, dpi) + rightActionsW;
             bool twoRows = singleRowNeed > width;
 
@@ -2563,7 +2517,7 @@ public sealed class ModelHealthPageView : Panel
             return totalH + shadowPad;
         }
 
-        private string CommandTitle => _selectedModel is null ? "下次体检" : $"下次体检  ·  {_selectedModel.DisplayName}";
+        private string CommandTitle => _selectedModel?.DisplayName ?? "未选择模型";
 
         private string BuildProbeText()
         {
@@ -2580,7 +2534,7 @@ public sealed class ModelHealthPageView : Panel
                 return "未检测到 CLI";
             }
 
-            return $"开始体检 · {_selectedEffort}";
+            return "开始体检";
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -2610,22 +2564,28 @@ public sealed class ModelHealthPageView : Panel
             string modelName = CommandTitle;
             using var mFont = DarkPalette.CreateUiPixelFont(14, dpi, FontStyle.Bold);
             using var mBrush = new SolidBrush(DarkPalette.TextPrimary);
-            float mx = padX;
+            float dotD = DarkPalette.Sf(7f, dpi);
+            Color famCol = _selectedModel is not null ? ResolveFamilyColor(_selectedModel.Family) : DarkPalette.TextMuted;
+            using (var db = new SolidBrush(famCol))
+            {
+                g.FillEllipse(db, padX, padY + (ctrlH - dotD) * 0.5f, dotD, dotD);
+            }
+            float mx = padX + dotD + DarkPalette.Sf(8f, dpi);
             float mw = MeasureNoWrapWidth(g, modelName, mFont);
             g.DrawString(modelName, mFont, mBrush, new RectangleF(mx, padY, Math.Min(mw + DarkPalette.Sf(8f, dpi), Math.Max(40f, _probeBtnRect.Left - mx - DarkPalette.Sf(12f, dpi))), ctrlH), sfL);
 
             bool singleRow = Math.Abs(_effortTrackRect.Y - padY) < 4f;
             if (singleRow)
             {
-                float sepX = _effortTrackRect.Left - DarkPalette.Sf(72f, dpi);
+                float sepX = _effortTrackRect.Left - DarkPalette.Sf(48f, dpi);
                 using var sepPen = new Pen(DarkPalette.Border, 1f);
                 g.DrawLine(sepPen, sepX, padY + DarkPalette.Sf(6f, dpi), sepX, padY + ctrlH - DarkPalette.Sf(6f, dpi));
             }
 
             using var lblFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular);
             using var lblBrush = new SolidBrush(DarkPalette.TextMuted);
-            float lblX = singleRow ? _effortTrackRect.Left - DarkPalette.Sf(60f, dpi) : padX;
-            g.DrawString("思考档位", lblFont, lblBrush, new RectangleF(lblX, _effortTrackRect.Y, DarkPalette.Sf(56f, dpi), ctrlH), sfL);
+            float lblX = singleRow ? _effortTrackRect.Left - DarkPalette.Sf(36f, dpi) : padX;
+            g.DrawString("档位", lblFont, lblBrush, new RectangleF(lblX, _effortTrackRect.Y, DarkPalette.Sf(34f, dpi), ctrlH), sfL);
 
             using var segReg = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular);
             using var segBold = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
@@ -3009,10 +2969,10 @@ public sealed class ModelHealthPageView : Panel
         public int GetPreferredHeight(int availableWidth, int dpi)
         {
             float baseH;
-            float replayBannerH = (_isReplay && _report is not null) ? 40f : 0f;
+            float replayBannerH = (_isReplay && _report is not null) ? 38f : 0f;
             if (_report is null)
             {
-                baseH = 312f;
+                baseH = 224f;
             }
             else if (!_report.Succeeded)
             {
@@ -3025,15 +2985,18 @@ public sealed class ModelHealthPageView : Panel
             }
             else
             {
-                bool twoByTwo = availableWidth < DarkPalette.S(480f, dpi);
-                float kpiH = twoByTwo ? 144f : 76f;
-                float rawH = _rawExpanded ? 92f : 0f;
+                bool twoRowsKpi = availableWidth < DarkPalette.S(400f, dpi);
+                float kpiH = twoRowsKpi ? 136f : 72f;
+                bool showCases = _rawExpanded || (_report.TotalChecks > 0 && _report.PassedChecks < _report.TotalChecks);
+                float casesH = showCases ? (24f + _report.Cases.Count * 34f + 8f) : 0f;
+                float rawH = _rawExpanded ? 102f : 0f;
+                float footerToggleH = 44f;
                 using var measureBitmap = new Bitmap(1, 1);
                 using var measure = Graphics.FromImage(measureBitmap);
                 DarkPalette.ConfigureHighQuality(measure);
                 float headingH = LayoutResultHeading(measure, _report, DarkPalette.Sf(20, dpi), 0,
                     availableWidth - DarkPalette.Sf(40, dpi), dpi, draw: false) * 96f / dpi;
-                baseH = 16f + headingH + replayBannerH + kpiH + 138f + 48f + rawH;
+                baseH = 16f + headingH + replayBannerH + kpiH + 14f + casesH + footerToggleH + rawH;
             }
 
             float shadowPad = DarkPalette.Current.IsLight ? 3f : 0f;
@@ -3137,51 +3100,46 @@ public sealed class ModelHealthPageView : Panel
             using var sfL = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
             using var titleFont = DarkPalette.CreateUiPixelFont(14f, dpi, FontStyle.Bold);
             using var titleBrush = new SolidBrush(DarkPalette.TextPrimary);
-            g.DrawString("主动微探针诊断报告", titleFont, titleBrush, new RectangleF(padX, y, contentW, DarkPalette.Sf(22f, dpi)), sfL);
+            g.DrawString("主动体检报告", titleFont, titleBrush, new RectangleF(padX, y, contentW, DarkPalette.Sf(20f, dpi)), sfL);
 
-            y += DarkPalette.Sf(34f, dpi);
+            y += DarkPalette.Sf(28f, dpi);
             string disp = _selectedModel?.DisplayName ?? (_selectedModel?.Slug ?? "Codex");
             string slug = _selectedModel?.Slug ?? string.Empty;
             var (refWin, refSrc) = ResolveCatalogReferenceWindow(_selectedModel, slug);
             long obsWin = _selectedHealthView?.Passive?.LatestContextWindow ?? 0;
-            int levelCount = _selectedModel?.SupportedReasoningLevels.Count ?? 0;
             Color famCol = ResolveFamilyColor(_selectedModel?.Family ?? "其他");
 
-            float iconR = DarkPalette.Sf(38f, dpi);
+            float iconR = DarkPalette.Sf(34f, dpi);
             float cx = Width * 0.5f;
-            var circle = new RectangleF(cx - iconR * 0.5f, y + DarkPalette.Sf(10f, dpi), iconR, iconR);
+            var circle = new RectangleF(cx - iconR * 0.5f, y + DarkPalette.Sf(6f, dpi), iconR, iconR);
             using (var bg = new SolidBrush(DarkPalette.WithAlpha(famCol, DarkPalette.Current.IsLight ? 26 : 36)))
             using (var bd = new Pen(DarkPalette.WithAlpha(famCol, 130), 1.2f))
             {
                 g.FillEllipse(bg, circle);
                 g.DrawEllipse(bd, circle);
             }
-            float bolt = DarkPalette.Sf(17f, dpi);
+            float bolt = DarkPalette.Sf(15f, dpi);
             DrawLightningBoltIcon(g, new RectangleF(cx - bolt * 0.5f, circle.Y + (iconR - bolt) * 0.5f, bolt, bolt), famCol, dpi);
 
             using var sfC = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            float ty = circle.Bottom + DarkPalette.Sf(14f, dpi);
-            using var hFont = DarkPalette.CreateUiPixelFont(13.4f, dpi, FontStyle.Bold);
+            float ty = circle.Bottom + DarkPalette.Sf(12f, dpi);
+            using var hFont = DarkPalette.CreateUiPixelFont(13.5f, dpi, FontStyle.Bold);
             using var hBrush = new SolidBrush(DarkPalette.TextPrimary);
-            string readyTitle = _cliAvailable ? $"{disp} · {_selectedEffort} 档就绪" : $"{disp} · 当前无实测记录";
-            g.DrawString(readyTitle, hFont, hBrush, new RectangleF(padX, ty, contentW, DarkPalette.Sf(22f, dpi)), sfC);
+            string readyTitle = _cliAvailable ? $"{disp} · {_selectedEffort} 档暂无体检记录" : $"{disp} · 当前无实测记录";
+            g.DrawString(readyTitle, hFont, hBrush, new RectangleF(padX, ty, contentW, DarkPalette.Sf(20f, dpi)), sfC);
 
             ty += DarkPalette.Sf(24f, dpi);
-            using var specFont = DarkPalette.CreateUiPixelFont(13f, dpi, FontStyle.Regular);
-            using var specBrush = new SolidBrush(DarkPalette.PillActiveText);
-            string winLine = obsWin > 0
-                ? $"日志实测窗口 {FormatWindowK(obsWin)}  ·  {ResolveWindowSourceLabel(refSrc)} {FormatWindowK(refWin)}"
-                : $"{ResolveWindowSourceLabel(refSrc)} {FormatWindowK(refWin)}  ·  支持 {levelCount} 档思考";
-            g.DrawString($"模型 ID: {slug}  ·  {winLine}", specFont, specBrush, new RectangleF(padX, ty, contentW, DarkPalette.Sf(20f, dpi)), sfC);
-
-            ty += DarkPalette.Sf(28f, dpi);
+            using var specFont = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Regular);
             using var guideBrush = new SolidBrush(DarkPalette.TextSecondary);
+            string winMeta = obsWin > 0
+                ? $"日志实测窗口 {FormatWindowK(obsWin)} · {ResolveWindowSourceShortTag(refSrc)} {FormatWindowK(refWin)}"
+                : $"{ResolveWindowSourceShortTag(refSrc)}窗口 {FormatWindowK(refWin)}";
             string guide = _state.IsAnyProbing
-                ? $"正在无痕探测 {_state.ProbingModelName} ({_state.ProbingEffort})，通常 5-10 秒返回结果..."
+                ? $"正在检测 {_state.ProbingModelName} ({_state.ProbingEffort})，通常 5-10 秒返回..."
                 : !_cliAvailable
-                    ? "未检测到 Codex CLI，暂无法发起主动检测。\n您仍可浏览本地日志分析和历史结果。"
-                    : "本地分析免费，手动体检会联网并可能消耗额度。\n单次结果仅供参考，可在下方趋势面板横向对比多次结果。";
-            g.DrawString(guide, specFont, guideBrush, new RectangleF(padX + DarkPalette.Sf(12f, dpi), ty, contentW - DarkPalette.Sf(24f, dpi), DarkPalette.Sf(44f, dpi)), sfC);
+                    ? "未检测到 Codex CLI，暂不可发起联网体检，可查看右侧本地日志分析。"
+                    : $"点击上方「开始体检」验证当前档位表现 · {winMeta}";
+            g.DrawString(guide, specFont, guideBrush, new RectangleF(padX + DarkPalette.Sf(8f, dpi), ty, contentW - DarkPalette.Sf(16f, dpi), DarkPalette.Sf(38f, dpi)), sfC);
         }
 
         private void PaintFailedState(Graphics g, float padX, float y, float contentW, int dpi)
@@ -3398,7 +3356,7 @@ public sealed class ModelHealthPageView : Panel
             {
                 foreach (string part in (report.Headline ?? string.Empty).Split('·', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
                 {
-                    if (part == label || (part == "状态满血" && report.Verdict == CodexHealthLevel.Healthy)) continue;
+                    if (part == label || ((part == "状态满血" || part == "本次正常") && report.Verdict == CodexHealthLevel.Healthy)) continue;
                     if (part == $"{report.PassedChecks}/{report.TotalChecks} 通过" ||
                         part == $"思考 {report.ReasoningTokens} tok" || part == $"思考 {report.ReasoningTokens:N0} tok") continue;
                     pieces.Add(part);
@@ -3415,18 +3373,20 @@ public sealed class ModelHealthPageView : Panel
         private float LayoutResultHeading(Graphics g, CodexProbeResult r, float padX, float y, float contentW, int dpi, bool draw)
         {
             float S(float value) => DarkPalette.Sf(value, dpi);
-            float x = padX + S(48);
+            float x = padX + S(46);
             string status = ResolveProbeStatusLabel(r);
             bool stale = !_isReplay && (DateTimeOffset.Now - r.ProbedAt).TotalMinutes > CodexModelHealthView.ActiveProbeFreshMinutes;
-            string kind = _isReplay ? "历史体检" : "上次体检";
-            string title = $"{kind}  ·  {r.ConfiguredEffort} 档";
-            string detail = $"{r.RequestedModel}  ·  {r.ProbedAt.ToLocalTime():MM-dd HH:mm}{(stale ? "（较早）" : "")}  ·  {r.ChannelLabel}";
+            string currentChannel = _state.EffectiveConfig.ChannelDisplayLabel;
+            bool showChannel = _isReplay || !string.Equals(r.ChannelLabel, currentChannel, StringComparison.OrdinalIgnoreCase);
+            string title = $"{r.ConfiguredEffort} 档";
+            string timeText = $"{r.ProbedAt.ToLocalTime():MM-dd HH:mm}{(stale ? "（较早）" : "")}";
+            string detail = showChannel ? $"{timeText}  ·  {r.ChannelLabel}" : timeText;
             string score = $"{r.PassedChecks}/{r.TotalChecks}";
-            string scoreLabel = r.PassedChecks == r.TotalChecks ? "逻辑题通过" : "逻辑题未全过";
-            using var statusFont = DarkPalette.CreateUiPixelFont(16, dpi, FontStyle.Bold);
-            using var titleFont = DarkPalette.CreateUiPixelFont(14, dpi, FontStyle.Bold);
-            using var captionFont = DarkPalette.CreateUiPixelFont(13, dpi);
-            using var scoreFont = DarkPalette.CreateUiPixelFont(20, dpi, FontStyle.Bold);
+            string scoreLabel = r.PassedChecks == r.TotalChecks ? "通过" : "未全过";
+            using var statusFont = DarkPalette.CreateUiPixelFont(17, dpi, FontStyle.Bold);
+            using var titleFont = DarkPalette.CreateUiPixelFont(13, dpi, FontStyle.Regular);
+            using var captionFont = DarkPalette.CreateUiPixelFont(12.5f, dpi);
+            using var scoreFont = DarkPalette.CreateUiPixelFont(19, dpi, FontStyle.Bold);
             using var left = new StringFormat(StringFormat.GenericTypographic)
                 { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
             using var right = new StringFormat(left) { Alignment = StringAlignment.Far };
@@ -3434,35 +3394,23 @@ public sealed class ModelHealthPageView : Panel
             using var main = new SolidBrush(DarkPalette.TextPrimary);
             using var dim = new SolidBrush(DarkPalette.TextSecondary);
             using var verdict = new SolidBrush(ResolveContrastAccent(ResolveProbeStatusColor(r)));
-            float scoreLabelW = MeasureNoWrapWidth(g, scoreLabel, captionFont) + S(5);
-            float scoreW = MeasureNoWrapWidth(g, score, scoreFont) + S(5);
-            float statusW = MeasureNoWrapWidth(g, status, statusFont) + S(14);
+            float scoreLabelW = MeasureNoWrapWidth(g, scoreLabel, captionFont) + S(4);
+            float scoreW = MeasureNoWrapWidth(g, score, scoreFont) + S(4);
+            float statusW = MeasureNoWrapWidth(g, status, statusFont) + S(10);
             float titleW = MeasureNoWrapWidth(g, title, titleFont) + S(6);
-            float scoreX = x + statusW + titleW + S(12);
             float end = padX + contentW;
-            bool inline = scoreX + scoreW + scoreLabelW + S(6) <= end;
-            float reserve = inline ? 0 : Math.Max(scoreW, scoreLabelW) + S(12);
-            float avail = Math.Max(S(60), end - reserve - x);
+            float scoreBlockW = scoreW + S(4) + scoreLabelW;
+            float avail = Math.Max(S(60), end - scoreBlockW - S(14) - x);
             if (draw)
             {
                 g.DrawString(status, statusFont, verdict, new RectangleF(x, y, statusW, S(23)), left);
-                g.DrawString(title, titleFont, main, new RectangleF(x + statusW, y, Math.Max(1, avail - statusW), S(23)), left);
-                if (inline)
-                {
-                    using var sep = new Pen(DarkPalette.Border, 1);
-                    g.DrawLine(sep, scoreX - S(10), y + S(4), scoreX - S(10), y + S(20));
-                    g.DrawString(score, scoreFont, main, new RectangleF(scoreX, y - S(2), scoreW, S(25)), left);
-                    g.DrawString(scoreLabel, captionFont, dim, new RectangleF(scoreX + scoreW + S(4), y, scoreLabelW, S(23)), left);
-                }
-                else
-                {
-                    g.DrawString(score, scoreFont, main, new RectangleF(end - scoreW, y - S(2), scoreW, S(25)), right);
-                    g.DrawString(scoreLabel, captionFont, dim, new RectangleF(end - scoreLabelW, y + S(24), scoreLabelW, S(18)), right);
-                }
+                g.DrawString(title, titleFont, dim, new RectangleF(x + statusW, y + S(1), Math.Max(1, avail - statusW), S(22)), left);
+                g.DrawString(scoreLabel, captionFont, dim, new RectangleF(end - scoreLabelW, y + S(1), scoreLabelW, S(22)), right);
+                g.DrawString(score, scoreFont, main, new RectangleF(end - scoreLabelW - S(4) - scoreW, y - S(1), scoreW, S(24)), right);
             }
-            float textH = Math.Max(S(18), (float)Math.Ceiling(g.MeasureString(detail, captionFont, (int)avail, wrap).Height) + S(2));
-            if (draw) g.DrawString(detail, captionFont, dim, new RectangleF(x, y + S(24), avail, textH), wrap);
-            float used = S(24) + textH;
+            float textH = Math.Max(S(17), (float)Math.Ceiling(g.MeasureString(detail, captionFont, (int)avail, wrap).Height) + S(2));
+            if (draw) g.DrawString(detail, captionFont, dim, new RectangleF(x, y + S(23), avail, textH), wrap);
+            float used = S(23) + textH;
             string note = ResultNote(r);
             if (!string.IsNullOrWhiteSpace(note))
             {
@@ -3596,11 +3544,9 @@ public sealed class ModelHealthPageView : Panel
             string elapsedVal = (r.ElapsedMs / 1000.0).ToString("0.0", CultureInfo.InvariantCulture);
             string elapsedSub = _isReportExactBaseline && _reportBaseline is { ReferenceElapsedMs: >= 500 } eb
                 ? $"基线 {FormatElapsedSeconds(eb.ReferenceElapsedMs)}"
-                : $"总输出 {r.OutputTokens} tok";
+                : $"输出 {r.OutputTokens} tok";
 
             long uncachedIn = Math.Max(0, r.InputTokens - r.CachedInputTokens);
-            string cacheVal = FormatCompactTokens(r.CachedInputTokens);
-            string cacheSub = $"新入 {FormatCompactTokens(uncachedIn)} tok";
 
             // [P0-05] 上下文窗口：严格按报告自身模型独立查询，绝不借用左侧选中模型的数据
             var winInfo = ResolveReportContextWindow(r, _reportModel, _reportHealthView, _reportBaseline, _isReplay);
@@ -3609,25 +3555,25 @@ public sealed class ModelHealthPageView : Panel
             Color winValCol = winInfo.SourceColor == DarkPalette.WarningAmber
                 ? ResolveContrastAccent(winInfo.SourceColor) : DarkPalette.TextPrimary;
 
+            // 聚焦 3 列核心 KPI（推理用量 / 响应耗时 / 上下文窗口），低频缓存/输入计数收进可展开详情
             (string Label, string Num, string Unit, string Sub, Color Col, string? SourceTag, Color? SourceTagCol)[] kpis =
             [
                 ("推理用量", thinkNum, thinkUnit, thinkSub, ResolveContrastAccent(thinkCol), null, null),
-                ("往返耗时", elapsedVal, " s", elapsedSub, DarkPalette.TextPrimary, null, null),
-                ("命中缓存", cacheVal, r.CachedInputTokens > 0 ? "" : " tok", cacheSub, r.CachedInputTokens > 0 ? ResolveContrastAccent(DarkPalette.CacheHigh) : DarkPalette.TextSecondary, null, null),
+                ("响应耗时", elapsedVal, "s", elapsedSub, DarkPalette.TextPrimary, null, null),
                 ("上下文窗口", winVal, "", winSub, winValCol, winInfo.SourceTag, winInfo.SourceColor)
             ];
 
-            bool twoByTwo = Width < DarkPalette.S(480f, dpi);
-            int cols = twoByTwo ? 2 : 4;
+            bool twoRowsKpi = Width < DarkPalette.S(400f, dpi);
+            int cols = twoRowsKpi ? 2 : 3;
             float cellW = contentW / cols;
-            float cellH = DarkPalette.Sf(72f, dpi);
+            float cellH = DarkPalette.Sf(68f, dpi);
 
-            using var klFont = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Regular);
-            using var kvFont = DarkPalette.CreateUiPixelFont(17.0f, dpi, FontStyle.Bold);
-            using var kvSmallFont = DarkPalette.CreateUiPixelFont(14.0f, dpi, FontStyle.Bold);
+            using var klFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular);
+            using var kvFont = DarkPalette.CreateUiPixelFont(18.0f, dpi, FontStyle.Bold);
+            using var kvSmallFont = DarkPalette.CreateUiPixelFont(14.5f, dpi, FontStyle.Bold);
             using var kuFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
-            using var ksFont = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Regular);
-            using var srcTagFont = DarkPalette.CreateUiPixelFont(12f, dpi);
+            using var ksFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular);
+            using var srcTagFont = DarkPalette.CreateUiPixelFont(11.5f, dpi);
             using var mutBrush = new SolidBrush(DarkPalette.TextMuted);
             using var secBrush = new SolidBrush(DarkPalette.TextSecondary);
 
@@ -3637,31 +3583,31 @@ public sealed class ModelHealthPageView : Panel
                 int col = i % cols;
                 float cx = padX + col * cellW;
                 float cy = y + row * cellH;
-                float innerPad = col > 0 ? DarkPalette.Sf(10f, dpi) : 0f;
+                float innerPad = col > 0 ? DarkPalette.Sf(12f, dpi) : 0f;
                 var cellRect = new RectangleF(cx, cy, cellW, cellH);
 
                 if (i == 0) _thinkKpiRect = cellRect;
-                else if (i == 3) _windowKpiRect = cellRect;
+                else if (i == 2) _windowKpiRect = cellRect;
 
                 if (col > 0)
                 {
                     using var vPen = new Pen(DarkPalette.BorderSubtle, 1f);
-                    g.DrawLine(vPen, cx, cy + DarkPalette.Sf(12f, dpi), cx, cy + cellH - DarkPalette.Sf(10f, dpi));
+                    g.DrawLine(vPen, cx, cy + DarkPalette.Sf(10f, dpi), cx, cy + cellH - DarkPalette.Sf(8f, dpi));
                 }
 
                 float tx2 = cx + innerPad;
-                float tw2 = Math.Max(30f, cellW - innerPad - (col == cols - 1 ? 0f : DarkPalette.Sf(5f, dpi)));
+                float tw2 = Math.Max(30f, cellW - innerPad - (col == cols - 1 ? 0f : DarkPalette.Sf(6f, dpi)));
 
                 float lblW = MeasureNoWrapWidth(g, kpis[i].Label, klFont);
-                g.DrawString(kpis[i].Label, klFont, mutBrush, new RectangleF(tx2, cy + DarkPalette.Sf(7f, dpi), Math.Min(tw2, lblW + 4f), DarkPalette.Sf(17f, dpi)), sfL);
+                g.DrawString(kpis[i].Label, klFont, mutBrush, new RectangleF(tx2, cy + DarkPalette.Sf(6f, dpi), Math.Min(tw2, lblW + 4f), DarkPalette.Sf(16f, dpi)), sfL);
 
                 if (!string.IsNullOrEmpty(kpis[i].SourceTag) && kpis[i].SourceTagCol.HasValue)
                 {
-                    float stW = MeasureNoWrapWidth(g, kpis[i].SourceTag!, srcTagFont) + DarkPalette.Sf(9f, dpi);
+                    float stW = MeasureNoWrapWidth(g, kpis[i].SourceTag!, srcTagFont) + DarkPalette.Sf(8f, dpi);
                     float stX = tx2 + lblW + DarkPalette.Sf(5f, dpi);
                     if (stX + stW <= cx + cellW - DarkPalette.Sf(4f, dpi))
                     {
-                        PaintSourceLabel(g, new RectangleF(stX, cy + DarkPalette.Sf(6.5f, dpi), stW, DarkPalette.Sf(17f, dpi)), kpis[i].SourceTag!, srcTagFont, dpi, kpis[i].SourceTagCol!.Value);
+                        PaintSourceLabel(g, new RectangleF(stX, cy + DarkPalette.Sf(5.5f, dpi), stW, DarkPalette.Sf(16f, dpi)), kpis[i].SourceTag!, srcTagFont, dpi, kpis[i].SourceTagCol!.Value);
                     }
                 }
 
@@ -3669,128 +3615,149 @@ public sealed class ModelHealthPageView : Panel
                 float numW = MeasureNoWrapWidth(g, kpis[i].Num, valFontUse);
                 using (var vb = new SolidBrush(kpis[i].Col))
                 {
-                    g.DrawString(kpis[i].Num, valFontUse, vb, new RectangleF(tx2, cy + DarkPalette.Sf(25f, dpi), Math.Min(tw2, numW + 4f), DarkPalette.Sf(22f, dpi)), sfL);
+                    g.DrawString(kpis[i].Num, valFontUse, vb, new RectangleF(tx2, cy + DarkPalette.Sf(23f, dpi), Math.Min(tw2, numW + 4f), DarkPalette.Sf(23f, dpi)), sfL);
                 }
 
                 if (!string.IsNullOrEmpty(kpis[i].Unit) && numW + DarkPalette.Sf(14f, dpi) <= tw2)
                 {
-                    g.DrawString(kpis[i].Unit, kuFont, secBrush, new RectangleF(tx2 + numW + DarkPalette.Sf(1f, dpi), cy + DarkPalette.Sf(28f, dpi), tw2 - numW, DarkPalette.Sf(16f, dpi)), sfL);
+                    g.DrawString(kpis[i].Unit, kuFont, secBrush, new RectangleF(tx2 + numW + DarkPalette.Sf(1f, dpi), cy + DarkPalette.Sf(27f, dpi), tw2 - numW, DarkPalette.Sf(16f, dpi)), sfL);
                 }
 
-                g.DrawString(kpis[i].Sub, ksFont, secBrush, new RectangleF(tx2, cy + DarkPalette.Sf(49f, dpi), tw2, DarkPalette.Sf(18f, dpi)), sfL);
+                g.DrawString(kpis[i].Sub, ksFont, secBrush, new RectangleF(tx2, cy + DarkPalette.Sf(47f, dpi), tw2, DarkPalette.Sf(17f, dpi)), sfL);
             }
 
-            int kpiRows = twoByTwo ? 2 : 1;
-            y += kpiRows * cellH + DarkPalette.Sf(4f, dpi);
+            int kpiRows = twoRowsKpi ? 2 : 1;
+            y += kpiRows * cellH + DarkPalette.Sf(6f, dpi);
 
             using (var linePen = new Pen(DarkPalette.BorderSubtle, 1f))
             {
                 g.DrawLine(linePen, padX, y, padX + contentW, y);
             }
-            y += DarkPalette.Sf(12f, dpi);
+            y += DarkPalette.Sf(10f, dpi);
 
-            // 3. 三合一动态逻辑探针判分明细
-            using var secHeaderFont = DarkPalette.CreateUiPixelFont(13f, dpi, FontStyle.Bold);
-            g.DrawString("逻辑题明细", secHeaderFont, secBrush, new RectangleF(padX, y, contentW, DarkPalette.Sf(19f, dpi)), sfL);
-            y += DarkPalette.Sf(21f, dpi);
+            // 3. 渐进披露区：全部通过时默认折叠为清爽单行摘要条，存在未通过题时自动展开定位错题
+            bool hasFailedCase = r.TotalChecks > 0 && r.PassedChecks < r.TotalChecks;
+            bool showCases = _rawExpanded || hasFailedCase;
+            using var secHeaderFont = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Bold);
 
-            float rowH = DarkPalette.Sf(32f, dpi);
-            using var nameFont = DarkPalette.CreateUiPixelFont(13f, dpi, FontStyle.Regular);
-            using var lblSmall = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Regular);
-            using var codePillFont = DarkPalette.CreateMonoPixelFont(12.5f, dpi, FontStyle.Bold);
-
-            float uniformActW = DarkPalette.Sf(54f, dpi);
-            float uniformExpW = DarkPalette.Sf(54f, dpi);
-            foreach (var item in r.Cases)
+            if (showCases && r.Cases.Count > 0)
             {
-                uniformActW = Math.Max(uniformActW, MeasureNoWrapWidth(g, item.Actual, codePillFont) + DarkPalette.Sf(14f, dpi));
-                uniformExpW = Math.Max(uniformExpW, MeasureNoWrapWidth(g, item.Expected, codePillFont) + DarkPalette.Sf(14f, dpi));
+                g.DrawString("逻辑题明细", secHeaderFont, secBrush, new RectangleF(padX, y, contentW, DarkPalette.Sf(18f, dpi)), sfL);
+                y += DarkPalette.Sf(21f, dpi);
+
+                float rowH = DarkPalette.Sf(31f, dpi);
+                using var nameFont = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Regular);
+                using var lblSmall = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular);
+                using var codePillFont = DarkPalette.CreateMonoPixelFont(12f, dpi, FontStyle.Bold);
+
+                float uniformActW = DarkPalette.Sf(52f, dpi);
+                float uniformExpW = DarkPalette.Sf(52f, dpi);
+                foreach (var item in r.Cases)
+                {
+                    uniformActW = Math.Max(uniformActW, MeasureNoWrapWidth(g, item.Actual, codePillFont) + DarkPalette.Sf(14f, dpi));
+                    uniformExpW = Math.Max(uniformExpW, MeasureNoWrapWidth(g, item.Expected, codePillFont) + DarkPalette.Sf(14f, dpi));
+                }
+                float maxPillW = Math.Max(DarkPalette.Sf(52f, dpi), contentW * 0.22f);
+                uniformActW = Math.Min(uniformActW, maxPillW);
+                uniformExpW = Math.Min(uniformExpW, maxPillW);
+
+                for (int i = 0; i < r.Cases.Count; i++)
+                {
+                    var c = r.Cases[i];
+                    var rowRect = new RectangleF(padX, y, contentW, rowH);
+                    float answerWidth = uniformActW + uniformExpW + MeasureNoWrapWidth(g, "期望", lblSmall)
+                        + MeasureNoWrapWidth(g, "实返", lblSmall) + DarkPalette.Sf(26, dpi);
+                    float answerEnd = Math.Min(rowRect.Right - DarkPalette.Sf(8, dpi),
+                        padX + DarkPalette.Sf(300, dpi) + answerWidth);
+                    if (i % 2 == 0)
+                    {
+                        using var altBg = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.SubtleBg, DarkPalette.Current.IsLight ? 210 : 165));
+                        DarkPalette.FillRoundedRect(g, altBg, rowRect, DarkPalette.Sf(6f, dpi));
+                    }
+
+                    Color cCol = c.Passed ? DarkPalette.CacheHigh : DarkPalette.DangerRed;
+                    float markS = DarkPalette.Sf(16f, dpi);
+                    var markRect = new RectangleF(rowRect.X + DarkPalette.Sf(8f, dpi), rowRect.Y + (rowH - markS) * 0.5f, markS, markS);
+                    using (var mbg = new SolidBrush(DarkPalette.WithAlpha(cCol, DarkPalette.Current.IsLight ? 28 : 40)))
+                    using (var mfg = new SolidBrush(ResolveContrastAccent(cCol)))
+                    using (var mf = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Bold))
+                    {
+                        g.FillEllipse(mbg, markRect);
+                        g.DrawString(c.Passed ? "✓" : "×", mf, mfg, markRect, sfC);
+                    }
+
+                    float codeX = markRect.Right + DarkPalette.Sf(8f, dpi);
+                    using (var nb = new SolidBrush(DarkPalette.TextPrimary))
+                    {
+                        g.DrawString($"题 {c.Code}  {c.Name}", nameFont, nb, new RectangleF(codeX, rowRect.Y, Math.Max(1, answerEnd - answerWidth - codeX - DarkPalette.Sf(8, dpi)), rowH), sfL);
+                    }
+
+                    float pillH = DarkPalette.Sf(20f, dpi);
+                    float pillY = rowRect.Y + (rowH - pillH) * 0.5f;
+                    float rx = answerEnd;
+
+                    var actRect = new RectangleF(rx - uniformActW, pillY, uniformActW, pillH);
+                    using (var bg = new SolidBrush(DarkPalette.BadgeFill(cCol)))
+                    using (var bd = new Pen(DarkPalette.WithAlpha(cCol, 115), 0.9f))
+                    using (var fg = new SolidBrush(DarkPalette.ReadableText(cCol, bg.Color)))
+                    {
+                        DarkPalette.FillRoundedRect(g, bg, actRect, DarkPalette.Sf(4.5f, dpi));
+                        DarkPalette.DrawRoundedRect(g, bd, actRect, DarkPalette.Sf(4.5f, dpi));
+                        g.DrawString(c.Actual, codePillFont, fg, actRect, sfC);
+                    }
+                    rx = actRect.Left - DarkPalette.Sf(6f, dpi);
+
+                    float actLblW = MeasureNoWrapWidth(g, "实返", lblSmall);
+                    g.DrawString("实返", lblSmall, mutBrush, new RectangleF(rx - actLblW, rowRect.Y, actLblW + 2f, rowH), sfL);
+                    rx -= actLblW + DarkPalette.Sf(14f, dpi);
+
+                    var expRect = new RectangleF(rx - uniformExpW, pillY, uniformExpW, pillH);
+                    using (var bg = new SolidBrush(DarkPalette.SubtleBg))
+                    using (var bd = new Pen(DarkPalette.Border, 0.9f))
+                    using (var fg = new SolidBrush(DarkPalette.TextPrimary))
+                    {
+                        DarkPalette.FillRoundedRect(g, bg, expRect, DarkPalette.Sf(4.5f, dpi));
+                        DarkPalette.DrawRoundedRect(g, bd, expRect, DarkPalette.Sf(4.5f, dpi));
+                        g.DrawString(c.Expected, codePillFont, fg, expRect, sfC);
+                    }
+                    rx = expRect.Left - DarkPalette.Sf(6f, dpi);
+
+                    float expLblW = MeasureNoWrapWidth(g, "期望", lblSmall);
+                    g.DrawString("期望", lblSmall, mutBrush, new RectangleF(rx - expLblW, rowRect.Y, expLblW + 2f, rowH), sfL);
+
+                    y += rowH + DarkPalette.Sf(3f, dpi);
+                }
+
+                y += DarkPalette.Sf(6f, dpi);
             }
-            float maxPillW = Math.Max(DarkPalette.Sf(54f, dpi), contentW * 0.22f);
-            uniformActW = Math.Min(uniformActW, maxPillW);
-            uniformExpW = Math.Min(uniformExpW, maxPillW);
 
-            for (int i = 0; i < r.Cases.Count; i++)
+            // 4. 底脚统一折叠开关（全通过时同时控制逻辑题明细与原始返回预览；折叠态自动贴近卡底消除留白空洞）
+            string toggleText = _rawExpanded
+                ? "▾ 收起判分明细与原始输出"
+                : hasFailedCase
+                    ? "▸ 查看缓存用量与原始输出"
+                    : $"▸ 逻辑题 {r.PassedChecks}/{r.TotalChecks} 全通过 · 查看判分与原始输出";
+            float toggleH = DarkPalette.Sf(28f, dpi);
+            float shadowPadBottom = DarkPalette.Current.IsLight ? DarkPalette.Sf(3f, dpi) : 0f;
+            float toggleY = !_rawExpanded
+                ? Math.Max(y, Height - shadowPadBottom - DarkPalette.Sf(14f, dpi) - toggleH)
+                : y;
+            _rawToggleRect = new RectangleF(padX, toggleY, contentW, toggleH);
+            using (var tbg = new SolidBrush(_hoveredTag == "raw" ? DarkPalette.SubtleHover : DarkPalette.WithAlpha(DarkPalette.SubtleBg, DarkPalette.Current.IsLight ? 200 : 155)))
+            using (var tbd = new Pen(_hoveredTag == "raw" ? DarkPalette.BorderHover : DarkPalette.BorderSubtle, 1f))
             {
-                var c = r.Cases[i];
-                var rowRect = new RectangleF(padX, y, contentW, rowH);
-                float answerWidth = uniformActW + uniformExpW + MeasureNoWrapWidth(g, "期望", lblSmall)
-                    + MeasureNoWrapWidth(g, "实返", lblSmall) + DarkPalette.Sf(26, dpi);
-                float answerEnd = Math.Min(rowRect.Right - DarkPalette.Sf(8, dpi),
-                    padX + DarkPalette.Sf(300, dpi) + answerWidth);
-                if (i % 2 == 0)
-                {
-                    using var altBg = new SolidBrush(DarkPalette.WithAlpha(DarkPalette.SubtleBg, DarkPalette.Current.IsLight ? 210 : 165));
-                    DarkPalette.FillRoundedRect(g, altBg, rowRect, DarkPalette.Sf(6f, dpi));
-                }
-
-                Color cCol = c.Passed ? DarkPalette.CacheHigh : DarkPalette.DangerRed;
-                float markS = DarkPalette.Sf(16f, dpi);
-                var markRect = new RectangleF(rowRect.X + DarkPalette.Sf(8f, dpi), rowRect.Y + (rowH - markS) * 0.5f, markS, markS);
-                using (var mbg = new SolidBrush(DarkPalette.WithAlpha(cCol, DarkPalette.Current.IsLight ? 28 : 40)))
-                using (var mfg = new SolidBrush(ResolveContrastAccent(cCol)))
-                using (var mf = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Bold))
-                {
-                    g.FillEllipse(mbg, markRect);
-                    g.DrawString(c.Passed ? "✓" : "×", mf, mfg, markRect, sfC);
-                }
-
-                float codeX = markRect.Right + DarkPalette.Sf(8f, dpi);
-                using (var nb = new SolidBrush(DarkPalette.TextPrimary))
-                {
-                    g.DrawString($"题 {c.Code}  {c.Name}", nameFont, nb, new RectangleF(codeX, rowRect.Y, Math.Max(1, answerEnd - answerWidth - codeX - DarkPalette.Sf(8, dpi)), rowH), sfL);
-                }
-
-                float pillH = DarkPalette.Sf(21f, dpi);
-                float pillY = rowRect.Y + (rowH - pillH) * 0.5f;
-                float rx = answerEnd;
-
-                var actRect = new RectangleF(rx - uniformActW, pillY, uniformActW, pillH);
-                using (var bg = new SolidBrush(DarkPalette.BadgeFill(cCol)))
-                using (var bd = new Pen(DarkPalette.WithAlpha(cCol, 115), 0.9f))
-                using (var fg = new SolidBrush(DarkPalette.ReadableText(cCol, bg.Color)))
-                {
-                    DarkPalette.FillRoundedRect(g, bg, actRect, DarkPalette.Sf(4.5f, dpi));
-                    DarkPalette.DrawRoundedRect(g, bd, actRect, DarkPalette.Sf(4.5f, dpi));
-                    g.DrawString(c.Actual, codePillFont, fg, actRect, sfC);
-                }
-                rx = actRect.Left - DarkPalette.Sf(6f, dpi);
-
-                float actLblW = MeasureNoWrapWidth(g, "实返", lblSmall);
-                g.DrawString("实返", lblSmall, mutBrush, new RectangleF(rx - actLblW, rowRect.Y, actLblW + 2f, rowH), sfL);
-                rx -= actLblW + DarkPalette.Sf(14f, dpi);
-
-                var expRect = new RectangleF(rx - uniformExpW, pillY, uniformExpW, pillH);
-                using (var bg = new SolidBrush(DarkPalette.SubtleBg))
-                using (var bd = new Pen(DarkPalette.Border, 0.9f))
-                using (var fg = new SolidBrush(DarkPalette.TextPrimary))
-                {
-                    DarkPalette.FillRoundedRect(g, bg, expRect, DarkPalette.Sf(4.5f, dpi));
-                    DarkPalette.DrawRoundedRect(g, bd, expRect, DarkPalette.Sf(4.5f, dpi));
-                    g.DrawString(c.Expected, codePillFont, fg, expRect, sfC);
-                }
-                rx = expRect.Left - DarkPalette.Sf(6f, dpi);
-
-                float expLblW = MeasureNoWrapWidth(g, "期望", lblSmall);
-                g.DrawString("期望", lblSmall, mutBrush, new RectangleF(rx - expLblW, rowRect.Y, expLblW + 2f, rowH), sfL);
-
-                y += rowH + DarkPalette.Sf(3f, dpi);
+                DarkPalette.FillRoundedRect(g, tbg, _rawToggleRect, DarkPalette.Sf(6f, dpi));
+                DarkPalette.DrawRoundedRect(g, tbd, _rawToggleRect, DarkPalette.Sf(6f, dpi));
             }
-
-            // 4. 底脚可折叠原始返回预览
-            y += DarkPalette.Sf(8f, dpi);
-            string toggleText = _rawExpanded ? "▾ 收起原始返回与诊断详情" : "▸ 查看原始返回预览与诊断详情";
-            float toggleH = DarkPalette.Sf(22f, dpi);
-            _rawToggleRect = new RectangleF(padX, y, Math.Min(contentW, MeasureNoWrapWidth(g, toggleText, secHeaderFont) + DarkPalette.Sf(12f, dpi)), toggleH);
-            using (var tb = new SolidBrush(_hoveredTag == "raw" ? DarkPalette.PillActiveText : DarkPalette.TextMuted))
+            using (var tb = new SolidBrush(_hoveredTag == "raw" ? DarkPalette.PillActiveText : DarkPalette.TextSecondary))
             {
-                g.DrawString(toggleText, secHeaderFont, tb, _rawToggleRect, sfL);
+                g.DrawString(toggleText, secHeaderFont, tb, new RectangleF(_rawToggleRect.X + DarkPalette.Sf(10f, dpi), _rawToggleRect.Y, _rawToggleRect.Width - DarkPalette.Sf(20f, dpi), toggleH), sfL);
             }
 
             if (_rawExpanded)
             {
                 y += toggleH + DarkPalette.Sf(6f, dpi);
-                var rawRect = new RectangleF(padX, y, contentW, DarkPalette.Sf(80f, dpi));
+                var rawRect = new RectangleF(padX, y, contentW, DarkPalette.Sf(90f, dpi));
                 using (var bg = new SolidBrush(DarkPalette.SubtleBg))
                 using (var bd = new Pen(DarkPalette.Border, 1f))
                 {
@@ -3798,11 +3765,12 @@ public sealed class ModelHealthPageView : Panel
                     DarkPalette.DrawRoundedRect(g, bd, rawRect, DarkPalette.Sf(7f, dpi));
                 }
 
+                string tokenMeta = $"输入新入 {FormatCompactTokens(uncachedIn)} · 命中缓存 {FormatCompactTokens(r.CachedInputTokens)} · 总输出 {r.OutputTokens:N0} tok";
                 string detailLine = alertWithNoReason
                     ? $"{r.DetailSummary} · 3/3 通过，但未报告推理用量（窗口/路由已检出异常）"
                     : r.DetailSummary;
-                string rawBody = $"详情：{detailLine}\n原始输出：{(string.IsNullOrWhiteSpace(r.RawReplyPreview) ? "(空)" : r.RawReplyPreview)}";
-                using var rf = DarkPalette.CreateMonoPixelFont(12f, dpi, FontStyle.Regular);
+                string rawBody = $"{tokenMeta}\n详情：{detailLine}\n原始输出：{(string.IsNullOrWhiteSpace(r.RawReplyPreview) ? "(空)" : r.RawReplyPreview)}";
+                using var rf = DarkPalette.CreateMonoPixelFont(11.5f, dpi, FontStyle.Regular);
                 using var rb = new SolidBrush(DarkPalette.TextSecondary);
                 g.DrawString(rawBody, rf, rb, RectangleF.Inflate(rawRect, -DarkPalette.Sf(10f, dpi), -DarkPalette.Sf(7f, dpi)));
             }
@@ -4011,7 +3979,9 @@ public sealed class ModelHealthPageView : Panel
         public int GetPreferredHeight(int availableWidth, int dpi)
         {
             float shadowPad = DarkPalette.Current.IsLight ? 3f : 0f;
-            return DarkPalette.S((_baseline is null ? 294f : 366f) + shadowPad, dpi);
+            bool compactBaselineGrid = availableWidth < DarkPalette.S(340f, dpi);
+            float withBaselineH = compactBaselineGrid ? 276f : 242f;
+            return DarkPalette.S((_baseline is null ? 214f : withBaselineH) + shadowPad, dpi);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -4072,7 +4042,6 @@ public sealed class ModelHealthPageView : Panel
 
             using var lblFont = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Regular);
             using var valBold = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
-            using var tagSmallFont = DarkPalette.CreateUiPixelFont(12f, dpi);
             using var secBrush = new SolidBrush(DarkPalette.TextSecondary);
             using var priBrush = new SolidBrush(DarkPalette.TextPrimary);
             using var mutBrush = new SolidBrush(DarkPalette.TextMuted);
@@ -4081,7 +4050,7 @@ public sealed class ModelHealthPageView : Panel
 
             if (passive is null || (passive.RecentSampleCount == 0 && passive.LatestContextWindow == 0 && passive.HistoricalReasoningShare <= 0.001))
             {
-                var emptyRect = new RectangleF(padX, y, contentW, DarkPalette.Sf(88f, dpi));
+                var emptyRect = new RectangleF(padX, y, contentW, DarkPalette.Sf(68f, dpi));
                 using (var bg = new SolidBrush(DarkPalette.SubtleBg))
                 using (var bd = new Pen(DarkPalette.BorderSubtle, 1f))
                 {
@@ -4090,12 +4059,12 @@ public sealed class ModelHealthPageView : Panel
                 }
 
                 string refLine = refWin > 0
-                    ? $"当前仅见 {ResolveWindowSourceLabel(refSrc)}：{FormatWindowK(refWin)}（无日志实测窗口）"
-                    : "暂无该模型的 Codex 本地会话日志";
+                    ? $"仅见{ResolveWindowSourceShortTag(refSrc)}窗口 {FormatWindowK(refWin)}"
+                    : "暂无该模型的本地会话日志";
                 using var sfWrap = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                g.DrawString($"本机近期暂无该模型的有效思考日志\n{refLine}", lblFont, mutBrush, RectangleF.Inflate(emptyRect, -DarkPalette.Sf(8f, dpi), -DarkPalette.Sf(4f, dpi)), sfWrap);
+                g.DrawString($"近期暂无思考日志\n{refLine}", lblFont, mutBrush, RectangleF.Inflate(emptyRect, -DarkPalette.Sf(8f, dpi), -DarkPalette.Sf(4f, dpi)), sfWrap);
                 _windowRowRect = emptyRect;
-                y = emptyRect.Bottom + DarkPalette.Sf(14f, dpi);
+                y = emptyRect.Bottom + DarkPalette.Sf(12f, dpi);
             }
             else
             {
@@ -4126,7 +4095,7 @@ public sealed class ModelHealthPageView : Panel
 
                 y += DarkPalette.Sf(25f, dpi);
 
-                float barH = DarkPalette.Sf(8f, dpi);
+                float barH = DarkPalette.Sf(7f, dpi);
                 var track = new RectangleF(padX, y, contentW, barH);
                 using (var tb = new SolidBrush(DarkPalette.TrackBg))
                 {
@@ -4151,55 +4120,59 @@ public sealed class ModelHealthPageView : Panel
                     g.DrawLine(mp, markX, track.Y - DarkPalette.Sf(3f, dpi), markX, track.Bottom + DarkPalette.Sf(3f, dpi));
                 }
 
-                y += barH + DarkPalette.Sf(12f, dpi);
+                y += barH + DarkPalette.Sf(10f, dpi);
 
-                // 窗口来源严格区分行：日志实测窗口 vs 模型目录标称值 / 默认估计值
-                float winRowH = DarkPalette.Sf(20f, dpi);
+                // 轻量化纯文本信息行：保留实测/标称区分，去掉厚重重复方框
+                float winRowH = DarkPalette.Sf(19f, dpi);
                 _windowRowRect = new RectangleF(padX, y, contentW, winRowH);
-                g.DrawString("上下文窗口", lblFont, secBrush, new RectangleF(padX, y, contentW * 0.34f, winRowH), sfL);
+                g.DrawString("日志窗口", lblFont, mutBrush, new RectangleF(padX, y, contentW * 0.34f, winRowH), sfL);
 
-                float wrx = Width - padX;
-                if (refWin > 0)
+                string winSummary;
+                if (passive.LatestContextWindow > 0 && refWin > 0)
                 {
-                    string refTag = ResolveWindowSourceShortTag(refSrc);
-                    string refTxt = $"{refTag} {FormatWindowK(refWin)}";
-                    float rw = MeasureNoWrapWidth(g, refTxt, tagSmallFont) + DarkPalette.Sf(10f, dpi);
-                    float rh = DarkPalette.Sf(18f, dpi);
-                    var rRect = new RectangleF(wrx - rw, y + (winRowH - rh) * 0.5f, rw, rh);
-                    PaintSourceLabel(g, rRect, refTxt, tagSmallFont, dpi, ResolveWindowSourceColor(refSrc));
-                    wrx = rRect.Left - DarkPalette.Sf(6f, dpi);
+                    winSummary = $"实测 {FormatWindowK(passive.LatestContextWindow)} · {ResolveWindowSourceShortTag(refSrc).Replace("目录", "").Replace("默认", "")} {FormatWindowK(refWin)}";
                 }
-
-                if (passive.LatestContextWindow > 0)
+                else if (passive.LatestContextWindow > 0)
                 {
-                    string obsTxt = $"日志实测 {FormatWindowK(passive.LatestContextWindow)}";
-                    float ow = MeasureNoWrapWidth(g, obsTxt, tagSmallFont) + DarkPalette.Sf(10f, dpi);
-                    float oh = DarkPalette.Sf(18f, dpi);
-                    var oRect = new RectangleF(wrx - ow, y + (winRowH - oh) * 0.5f, ow, oh);
-                    PaintSourceLabel(g, oRect, obsTxt, tagSmallFont, dpi, ResolveWindowSourceColor(ContextWindowSourceKind.ObservedLog));
+                    winSummary = $"日志实测 {FormatWindowK(passive.LatestContextWindow)}";
+                }
+                else if (refWin > 0)
+                {
+                    winSummary = $"未观测 · {ResolveWindowSourceShortTag(refSrc)} {FormatWindowK(refWin)}";
                 }
                 else
                 {
-                    const string noObsTxt = "未观测日志窗口";
-                    float nw = MeasureNoWrapWidth(g, noObsTxt, lblFont);
-                    g.DrawString(noObsTxt, lblFont, mutBrush, new RectangleF(wrx - nw, y, nw + 2f, winRowH), sfL);
+                    winSummary = "未观测";
+                }
+                g.DrawString(winSummary, lblFont, secBrush, new RectangleF(padX + contentW * 0.32f, y, contentW * 0.68f, winRowH), sfR);
+
+                y += DarkPalette.Sf(21f, dpi);
+
+                g.DrawString("异常波动", lblFont, mutBrush, new RectangleF(padX, y, contentW * 0.34f, DarkPalette.Sf(19f, dpi)), sfL);
+                var anomalyParts = new List<string>(2);
+                if (passive.ConsecutiveLowReasoningTurns > 0)
+                {
+                    anomalyParts.Add($"低思考 {passive.ConsecutiveLowReasoningTurns} 轮");
+                }
+                if (passive.CacheCliffCount > 0)
+                {
+                    anomalyParts.Add($"缓存断崖 {passive.CacheCliffCount} 次");
+                }
+                string anomalySummary = anomalyParts.Count > 0 ? string.Join(" · ", anomalyParts) : "无";
+                bool hasWarnAnomaly = passive.ConsecutiveLowReasoningTurns >= 3 || passive.CacheCliffCount >= 2;
+                using (var ab = new SolidBrush(hasWarnAnomaly ? ResolveContrastAccent(DarkPalette.WarningAmber) : (anomalyParts.Count > 0 ? DarkPalette.TextPrimary : DarkPalette.TextMuted)))
+                {
+                    g.DrawString(anomalySummary, lblFont, ab, new RectangleF(padX + contentW * 0.32f, y, contentW * 0.68f, DarkPalette.Sf(19f, dpi)), sfR);
                 }
 
                 y += DarkPalette.Sf(24f, dpi);
-
-                g.DrawString("异常波动计数", lblFont, secBrush, new RectangleF(padX, y, contentW * 0.38f, DarkPalette.Sf(19f, dpi)), sfL);
-                string anomalySummary = $"低思考 {passive.ConsecutiveLowReasoningTurns} 轮 · 缓存断崖 {passive.CacheCliffCount} 次";
-                using (var ab = new SolidBrush(passive.ConsecutiveLowReasoningTurns >= 3 || passive.CacheCliffCount >= 2 ? ResolveContrastAccent(DarkPalette.WarningAmber) : DarkPalette.TextSecondary))
-                {
-                    g.DrawString(anomalySummary, lblFont, ab, new RectangleF(padX + contentW * 0.36f, y, contentW * 0.64f, DarkPalette.Sf(19f, dpi)), sfR);
-                }
-
-                y += DarkPalette.Sf(26f, dpi);
             }
 
             // ========== 下半区：个人基线 & 遗留基线治理 ==========
             float boxBottom = Height - shadowPad - DarkPalette.Sf(14f, dpi);
-            float boxH = Math.Max(DarkPalette.Sf(_baseline is null ? 128f : 206f, dpi), boxBottom - y);
+            bool twoByTwoBaseline = contentW < DarkPalette.S(304f, dpi);
+            float minBoxH = DarkPalette.Sf(_baseline is null ? 62f : (twoByTwoBaseline ? 132f : 98f), dpi);
+            float boxH = Math.Max(minBoxH, boxBottom - y);
             var baseBox = new RectangleF(padX, y, contentW, boxH);
 
             bool hasAnyBaseline = _baseline is not null;
@@ -4213,71 +4186,104 @@ public sealed class ModelHealthPageView : Panel
             using (var bg = new SolidBrush(DarkPalette.SubtleBg))
             using (var bd = new Pen(baseBorderCol, 1f))
             {
-                DarkPalette.FillRoundedRect(g, bg, baseBox, DarkPalette.Sf(10f, dpi));
-                DarkPalette.DrawRoundedRect(g, bd, baseBox, DarkPalette.Sf(10f, dpi));
+                DarkPalette.FillRoundedRect(g, bg, baseBox, DarkPalette.Sf(9f, dpi));
+                DarkPalette.DrawRoundedRect(g, bd, baseBox, DarkPalette.Sf(9f, dpi));
             }
 
-            float bx = baseBox.X + DarkPalette.Sf(13f, dpi);
-            float bwInner = baseBox.Width - DarkPalette.Sf(26f, dpi);
-            float by = baseBox.Y + DarkPalette.Sf(11f, dpi);
+            float bx = baseBox.X + DarkPalette.Sf(12f, dpi);
+            float bwInner = baseBox.Width - DarkPalette.Sf(24f, dpi);
+            float by = baseBox.Y + DarkPalette.Sf(9f, dpi);
 
-            float shS = DarkPalette.Sf(13f, dpi);
-            DrawShieldIcon(g, new RectangleF(bx, by + DarkPalette.Sf(2.5f, dpi), shS, shS), isLegacy ? DarkPalette.WarningAmber : (_isExactBaseline ? DarkPalette.CacheHigh : DarkPalette.TextMuted), dpi);
-            using var subTitleFont = DarkPalette.CreateUiPixelFont(13f, dpi, FontStyle.Bold);
-            g.DrawString("个人基线", subTitleFont, priBrush, new RectangleF(bx + shS + DarkPalette.Sf(7f, dpi), by, bwInner * 0.56f, DarkPalette.Sf(18f, dpi)), sfL);
+            using var btnFont = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Bold);
+            using var subTitleFont = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Bold);
+            using var noteFont = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Regular);
+            using var noteBoldFont = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Bold);
+            float shS = DarkPalette.Sf(12.5f, dpi);
 
-            string effTag = $"{_selectedEffort} 档";
-            using var efFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
-            float efW = MeasureNoWrapWidth(g, effTag, efFont) + DarkPalette.Sf(12f, dpi);
-            var efRect = new RectangleF(baseBox.Right - DarkPalette.Sf(13f, dpi) - efW, by + DarkPalette.Sf(1f, dpi), efW, DarkPalette.Sf(16.5f, dpi));
-            g.DrawString(effTag, efFont, secBrush, efRect, sfR);
-
-            by += DarkPalette.Sf(23f, dpi);
-
-            if (hasAnyBaseline)
+            if (!hasAnyBaseline)
             {
-                // 2×2 基线参数微网格
-                string bThink = _isExactBaseline && _baseline is { ReferenceProbeReasoningTokens: > 0 } ? $"{_baseline.ReferenceProbeReasoningTokens} tok" : "--";
-                string bShare = _isExactBaseline && _baseline is { ReferencePassiveReasoningShare: > 0.01 } ? $"{_baseline.ReferencePassiveReasoningShare * 100.0:0.0}%" : "--";
-                string bWin = _baseline is { ContextWindowTokens: > 0 } ? FormatWindowK(_baseline.ContextWindowTokens) : "--";
-                string bTime = _isExactBaseline && _baseline is { ReferenceElapsedMs: > 0 } ? FormatElapsedSeconds(_baseline.ReferenceElapsedMs) : "--";
+                // 未设基线：极简紧凑单栏条，主按钮垂直居中靠右，详细说明收进悬停 Tooltip
+                float btnH = DarkPalette.Sf(25f, dpi);
+                float lockW = MeasureNoWrapWidth(g, "锁定基线", btnFont) + DarkPalette.Sf(18f, dpi);
+                _lockBtnRect = new RectangleF(baseBox.Right - DarkPalette.Sf(12f, dpi) - lockW, baseBox.Y + (baseBox.Height - btnH) * 0.5f, lockW, btnH);
+                PaintSoftPillButton(g, _lockBtnRect, "锁定基线", btnFont, active: true, hovered: _hoveredTag == "lock", accent: DarkPalette.PillActiveText, dpi);
 
-                (string L, string V, Color C)[] cells =
-                [
-                    ("探针推理", bThink, _isExactBaseline && _baseline is { ReferenceProbeReasoningTokens: > 0 } ? ResolveContrastAccent(DarkPalette.AccentThink) : DarkPalette.TextMuted),
-                    ("日志占比", bShare, _isExactBaseline && _baseline is { ReferencePassiveReasoningShare: > 0.01 } ? DarkPalette.TextPrimary : DarkPalette.TextMuted),
-                    (_isExactBaseline ? "实测窗口" : "跨档窗口", bWin, _baseline is { ContextWindowTokens: > 0 } ? DarkPalette.PillActiveText : DarkPalette.TextMuted),
-                    ("参考耗时", bTime, _isExactBaseline && _baseline is { ReferenceElapsedMs: > 0 } ? DarkPalette.TextPrimary : DarkPalette.TextMuted)
-                ];
+                float leftAvailW = Math.Max(60f, _lockBtnRect.Left - DarkPalette.Sf(8f, dpi) - bx);
+                float textBlockY = baseBox.Y + (baseBox.Height - DarkPalette.Sf(35f, dpi)) * 0.5f;
+                DrawShieldIcon(g, new RectangleF(bx, textBlockY + DarkPalette.Sf(2.5f, dpi), shS, shS), DarkPalette.TextMuted, dpi);
+                g.DrawString($"个人基线 · {_selectedEffort} 档", subTitleFont, priBrush, new RectangleF(bx + shS + DarkPalette.Sf(6f, dpi), textBlockY, Math.Max(40f, leftAvailW - shS - DarkPalette.Sf(6f, dpi)), DarkPalette.Sf(18f, dpi)), sfL);
+                _baselineNoteRect = new RectangleF(bx, textBlockY + DarkPalette.Sf(18f, dpi), leftAvailW, DarkPalette.Sf(17f, dpi));
+                g.DrawString("未设置，可锁定为对比参考", noteFont, mutBrush, _baselineNoteRect, sfL);
+                return;
+            }
 
-                float colW2 = bwInner * 0.5f;
-                float rowH2 = DarkPalette.Sf(37f, dpi);
-                using var clFont = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Regular);
-                using var cvFont = DarkPalette.CreateUiPixelFont(13f, dpi, FontStyle.Bold);
+            // 已设基线头部：左侧「个人基线 · 档位」，右侧直接嵌入操作按钮，大幅节省纵向高度
+            float headRowH = DarkPalette.Sf(23f, dpi);
+            float opBtnH = DarkPalette.Sf(22f, dpi);
+            float opBtnY = by + (headRowH - opBtnH) * 0.5f;
+            float headRightLimit = baseBox.Right - DarkPalette.Sf(12f, dpi);
 
-                for (int i = 0; i < cells.Length; i++)
-                {
-                    int rr = i / 2;
-                    int cc = i % 2;
-                    float cx = bx + cc * colW2;
-                    float cy = by + rr * rowH2;
-                    g.DrawString(cells[i].L, clFont, mutBrush, new RectangleF(cx, cy, colW2 - 6f, DarkPalette.Sf(17f, dpi)), sfL);
-                    using var vb = new SolidBrush(cells[i].C);
-                    g.DrawString(cells[i].V, cvFont, vb, new RectangleF(cx, cy + DarkPalette.Sf(17f, dpi), colW2 - 6f, DarkPalette.Sf(18f, dpi)), sfL);
-                }
-
-                by += rowH2 * 2f + DarkPalette.Sf(6f, dpi);
+            if (_isExactBaseline)
+            {
+                float clearW = MeasureNoWrapWidth(g, "清除", btnFont) + DarkPalette.Sf(14f, dpi);
+                float lockW = MeasureNoWrapWidth(g, "重锁", btnFont) + DarkPalette.Sf(14f, dpi);
+                _clearBtnRect = new RectangleF(headRightLimit - clearW, opBtnY, clearW, opBtnH);
+                _lockBtnRect = new RectangleF(_clearBtnRect.Left - DarkPalette.Sf(5f, dpi) - lockW, opBtnY, lockW, opBtnH);
+                PaintSoftPillButton(g, _lockBtnRect, "重锁", btnFont, active: false, hovered: _hoveredTag == "lock", accent: DarkPalette.CacheHigh, dpi);
+                PaintSoftPillButton(g, _clearBtnRect, "清除", btnFont, active: false, hovered: _hoveredTag == "clear", accent: DarkPalette.DangerRed, dpi, isDanger: true);
+                headRightLimit = _lockBtnRect.Left - DarkPalette.Sf(6f, dpi);
             }
             else
             {
-                by += Math.Max(DarkPalette.Sf(8f, dpi), (baseBox.Bottom - by - DarkPalette.Sf(85f, dpi)) * .45f);
+                float lockW = MeasureNoWrapWidth(g, "锁定当前", btnFont) + DarkPalette.Sf(16f, dpi);
+                _lockBtnRect = new RectangleF(headRightLimit - lockW, opBtnY, lockW, opBtnH);
+                PaintSoftPillButton(g, _lockBtnRect, "锁定当前", btnFont, active: true, hovered: _hoveredTag == "lock", accent: DarkPalette.PillActiveText, dpi);
+                headRightLimit = _lockBtnRect.Left - DarkPalette.Sf(6f, dpi);
             }
 
-            // 基线来源详情条（温和标注遗留不完整基线，绝不自动删除）
-            float noteH = DarkPalette.Sf(38f, dpi);
-            _baselineNoteRect = new RectangleF(bx, by, bwInner, noteH);
-            using var noteFont = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Regular);
-            using var noteBoldFont = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Bold);
+            DrawShieldIcon(g, new RectangleF(bx, by + (headRowH - shS) * 0.5f, shS, shS), isLegacy ? DarkPalette.WarningAmber : (_isExactBaseline ? DarkPalette.CacheHigh : DarkPalette.TextMuted), dpi);
+            float headTitleX = bx + shS + DarkPalette.Sf(6f, dpi);
+            g.DrawString($"个人基线 · {_selectedEffort} 档", subTitleFont, priBrush, new RectangleF(headTitleX, by, Math.Max(40f, headRightLimit - headTitleX), headRowH), sfL);
+
+            by += headRowH + DarkPalette.Sf(6f, dpi);
+
+            // 基线参数紧凑微网格：宽屏单行 4 列，窄屏自动回退 2×2
+            string bThink = _isExactBaseline && _baseline is { ReferenceProbeReasoningTokens: > 0 } ? $"{_baseline.ReferenceProbeReasoningTokens} tok" : "--";
+            string bShare = _isExactBaseline && _baseline is { ReferencePassiveReasoningShare: > 0.01 } ? $"{_baseline.ReferencePassiveReasoningShare * 100.0:0.0}%" : "--";
+            string bWin = _baseline is { ContextWindowTokens: > 0 } ? FormatWindowK(_baseline.ContextWindowTokens) : "--";
+            string bTime = _isExactBaseline && _baseline is { ReferenceElapsedMs: > 0 } ? FormatElapsedSeconds(_baseline.ReferenceElapsedMs) : "--";
+
+            (string L, string V, Color C)[] cells =
+            [
+                ("推理", bThink, _isExactBaseline && _baseline is { ReferenceProbeReasoningTokens: > 0 } ? ResolveContrastAccent(DarkPalette.AccentThink) : DarkPalette.TextMuted),
+                ("占比", bShare, _isExactBaseline && _baseline is { ReferencePassiveReasoningShare: > 0.01 } ? DarkPalette.TextPrimary : DarkPalette.TextMuted),
+                (_isExactBaseline ? "窗口" : "跨档窗", bWin, _baseline is { ContextWindowTokens: > 0 } ? DarkPalette.PillActiveText : DarkPalette.TextMuted),
+                ("耗时", bTime, _isExactBaseline && _baseline is { ReferenceElapsedMs: > 0 } ? DarkPalette.TextPrimary : DarkPalette.TextMuted)
+            ];
+
+            int gridCols = twoByTwoBaseline ? 2 : 4;
+            int gridRows = twoByTwoBaseline ? 2 : 1;
+            float cellW2 = bwInner / gridCols;
+            float rowH2 = DarkPalette.Sf(33f, dpi);
+            using var clFont = DarkPalette.CreateUiPixelFont(11.5f, dpi, FontStyle.Regular);
+            using var cvFont = DarkPalette.CreateUiPixelFont(12.5f, dpi, FontStyle.Bold);
+
+            for (int i = 0; i < cells.Length; i++)
+            {
+                int rr = i / gridCols;
+                int cc = i % gridCols;
+                float cx = bx + cc * cellW2;
+                float cy = by + rr * rowH2;
+                g.DrawString(cells[i].L, clFont, mutBrush, new RectangleF(cx, cy, cellW2 - 4f, DarkPalette.Sf(15f, dpi)), sfL);
+                using var vb = new SolidBrush(cells[i].C);
+                g.DrawString(cells[i].V, cvFont, vb, new RectangleF(cx, cy + DarkPalette.Sf(15f, dpi), cellW2 - 4f, DarkPalette.Sf(17f, dpi)), sfL);
+            }
+
+            by += rowH2 * gridRows + DarkPalette.Sf(4f, dpi);
+
+            // 基线来源单行（温和标注遗留不完整基线，绝不自动删除）
+            float noteH = DarkPalette.Sf(18f, dpi);
+            _baselineNoteRect = new RectangleF(bx, Math.Min(by, baseBox.Bottom - DarkPalette.Sf(8f, dpi) - noteH), bwInner, noteH);
 
             if (_isExactBaseline && _baseline is not null)
             {
@@ -4285,51 +4291,18 @@ public sealed class ModelHealthPageView : Panel
                 {
                     const string legacyTag = "历史基线，来源信息不完整";
                     float lw = Math.Min(bwInner, MeasureNoWrapWidth(g, legacyTag, noteBoldFont) + DarkPalette.Sf(12f, dpi));
-                    PaintStatusBadge(g, new RectangleF(bx, by, lw, DarkPalette.Sf(18f, dpi)), legacyTag, DarkPalette.WarningAmber, noteBoldFont, dpi, pillRadius: false);
-                    string savedTime = (_baseline.SavedAt == default || _baseline.SavedAt.Year < 2020)
-                        ? "保存时间未记录，可重新锁定或清除"
-                        : $"保存于 {_baseline.SavedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
-                    g.DrawString(savedTime, noteFont, mutBrush, new RectangleF(bx, by + DarkPalette.Sf(19f, dpi), bwInner, DarkPalette.Sf(18f, dpi)), sfL);
+                    PaintStatusBadge(g, new RectangleF(bx, _baselineNoteRect.Y, lw, DarkPalette.Sf(17f, dpi)), legacyTag, DarkPalette.WarningAmber, noteBoldFont, dpi, pillRadius: false);
                 }
                 else
                 {
-                    string srcLine = $"来源：{_baseline.SourceNote}";
-                    string timeLine = $"保存于 {_baseline.SavedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
-                    g.DrawString(srcLine, noteFont, secBrush, new RectangleF(bx, by, bwInner, DarkPalette.Sf(18f, dpi)), sfL);
-                    g.DrawString(timeLine, noteFont, mutBrush, new RectangleF(bx, by + DarkPalette.Sf(19f, dpi), bwInner, DarkPalette.Sf(18f, dpi)), sfL);
+                    string srcLine = $"{_baseline.SourceNote} · {_baseline.SavedAt.ToLocalTime():MM-dd HH:mm}";
+                    g.DrawString(srcLine, noteFont, mutBrush, _baselineNoteRect, sfL);
                 }
             }
-            else if (hasAnyBaseline && _baseline is not null)
+            else if (_baseline is not null)
             {
-                string crossHint = $"已参考 {_baseline.ReasoningEffort} 档实测窗口（不混用思考水位）";
-                g.DrawString(crossHint, noteFont, secBrush, new RectangleF(bx, by, bwInner, DarkPalette.Sf(18f, dpi)), sfL);
-                g.DrawString("体检正常后可手动锁定当前档位的基线", noteFont, mutBrush, new RectangleF(bx, by + DarkPalette.Sf(19f, dpi), bwInner, DarkPalette.Sf(18f, dpi)), sfL);
-            }
-            else
-            {
-                g.DrawString("当前档位尚未设置个人基线", noteFont, secBrush, new RectangleF(bx, by, bwInner, DarkPalette.Sf(18f, dpi)), sfL);
-                g.DrawString("可用正常体检结果或本地思考日志作为对比参考。", noteFont, mutBrush, new RectangleF(bx, by + DarkPalette.Sf(19f, dpi), bwInner, DarkPalette.Sf(18f, dpi)), sfL);
-            }
-
-            // 底部操作按钮：重新锁定 / 清除基线
-            using var btnFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
-            float btnH = DarkPalette.Sf(26f, dpi);
-            float btnY = baseBox.Bottom - DarkPalette.Sf(10f, dpi) - btnH;
-
-            if (_isExactBaseline)
-            {
-                float clearW = MeasureNoWrapWidth(g, "清除基线", btnFont) + DarkPalette.Sf(18f, dpi);
-                float lockW = MeasureNoWrapWidth(g, "重新锁定", btnFont) + DarkPalette.Sf(24f, dpi);
-                _clearBtnRect = new RectangleF(baseBox.Right - DarkPalette.Sf(13f, dpi) - clearW, btnY, clearW, btnH);
-                _lockBtnRect = new RectangleF(_clearBtnRect.Left - DarkPalette.Sf(6f, dpi) - lockW, btnY, lockW, btnH);
-                PaintSoftPillButton(g, _lockBtnRect, "重新锁定", btnFont, active: false, hovered: _hoveredTag == "lock", accent: DarkPalette.CacheHigh, dpi, showCheckDot: true);
-                PaintSoftPillButton(g, _clearBtnRect, "清除基线", btnFont, active: false, hovered: _hoveredTag == "clear", accent: DarkPalette.DangerRed, dpi, isDanger: true);
-            }
-            else
-            {
-                float lockW = MeasureNoWrapWidth(g, "锁定个人基线", btnFont) + DarkPalette.Sf(22f, dpi);
-                _lockBtnRect = new RectangleF(baseBox.Right - DarkPalette.Sf(13f, dpi) - lockW, btnY, lockW, btnH);
-                PaintSoftPillButton(g, _lockBtnRect, "锁定个人基线", btnFont, active: true, hovered: _hoveredTag == "lock", accent: DarkPalette.PillActiveText, dpi);
+                string crossHint = $"参考 {_baseline.ReasoningEffort} 档窗口，可锁定当前档位";
+                g.DrawString(crossHint, noteFont, mutBrush, _baselineNoteRect, sfL);
             }
         }
 
@@ -4354,19 +4327,26 @@ public sealed class ModelHealthPageView : Panel
                 tip = $"手动清除 {_selectedModel?.DisplayName ?? "当前模型"} ({_selectedEffort} 档) 的已存基线";
                 clickable = true;
             }
-            else if (!_baselineNoteRect.IsEmpty && _baselineNoteRect.Contains(e.Location) && _baseline is not null)
+            else if (!_baselineNoteRect.IsEmpty && _baselineNoteRect.Contains(e.Location))
             {
                 tag = "baseline_info";
-                string note = string.IsNullOrWhiteSpace(_baseline.SourceNote) ? "（历史基线，未记录来源说明）" : _baseline.SourceNote;
-                string saved = (_baseline.SavedAt == default || _baseline.SavedAt.Year < 2020)
-                    ? "未记录"
-                    : _baseline.SavedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-                tip = $"个人基线详情 ({_baseline.ModelName} · {_baseline.ReasoningEffort})\n"
-                    + $"来源：{note}\n"
-                    + $"保存时间：{saved}\n"
-                    + $"参考推理量：{(_baseline.ReferenceProbeReasoningTokens > 0 ? _baseline.ReferenceProbeReasoningTokens + " tok" : "未记录")}\n"
-                    + $"参考窗口：{(_baseline.ContextWindowTokens > 0 ? FormatWindowK(_baseline.ContextWindowTokens) : "未记录")}\n"
-                    + "系统不会自动删除您的历史基线，可按需重新锁定或手动清除。";
+                if (_baseline is null)
+                {
+                    tip = $"当前档位 ({_selectedEffort}) 尚未设置个人基线\n可用正常体检结果或本地思考日志锁定为对比参考，便于快速发现降智波动。";
+                }
+                else
+                {
+                    string note = string.IsNullOrWhiteSpace(_baseline.SourceNote) ? "（历史基线，未记录来源说明）" : _baseline.SourceNote;
+                    string saved = (_baseline.SavedAt == default || _baseline.SavedAt.Year < 2020)
+                        ? "未记录"
+                        : _baseline.SavedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                    tip = $"个人基线详情 ({_baseline.ModelName} · {_baseline.ReasoningEffort})\n"
+                        + $"来源：{note}\n"
+                        + $"保存时间：{saved}\n"
+                        + $"参考推理量：{(_baseline.ReferenceProbeReasoningTokens > 0 ? _baseline.ReferenceProbeReasoningTokens + " tok" : "未记录")}\n"
+                        + $"参考窗口：{(_baseline.ContextWindowTokens > 0 ? FormatWindowK(_baseline.ContextWindowTokens) : "未记录")}\n"
+                        + "系统不会自动删除您的历史基线，可按需重新锁定或手动清除。";
+                }
             }
             else if (!_windowRowRect.IsEmpty && _windowRowRect.Contains(e.Location))
             {
@@ -4753,8 +4733,8 @@ public sealed class ModelHealthPageView : Panel
 
         private static bool ShouldUseTwoHeaderRows(int availableWidth, int dpi, TrendGroup? group)
         {
-            float threshold = group is { MaxConsecutiveAlerts: >= 2 } ? 1120f
-                : group is { Items.Count: 1 } ? 700f : 900f;
+            float threshold = group is { MaxConsecutiveAlerts: >= 2 } ? 1040f
+                : group is { Items.Count: 1 } ? 560f : 820f;
             return availableWidth < DarkPalette.S(threshold, dpi);
         }
 
@@ -4763,18 +4743,17 @@ public sealed class ModelHealthPageView : Panel
             float shadowPad = DarkPalette.Current.IsLight ? 3f : 0f;
             if (_groups.Count == 0)
             {
-                return DarkPalette.S(112f + shadowPad, dpi);
+                return DarkPalette.S(98f + shadowPad, dpi);
             }
 
             var group = GetActiveGroup();
             bool narrow = ShouldUseTwoHeaderRows(availableWidth, dpi, group);
-            float headerH = narrow ? 88f : 62f;
-            float quickRowH = _groups.Count > 1 ? 30f : 0f;
+            float headerH = narrow ? 78f : 48f;
             if (group is { Items.Count: 1 })
-                return DarkPalette.S(Math.Max(104f, (narrow ? 80f : 46f) + quickRowH + 52f) + shadowPad, dpi);
+                return DarkPalette.S(Math.Max(96f, (narrow ? 76f : 46f) + 50f) + shadowPad, dpi);
             float chartH = _metricMode == TrendViewMetric.All ? 226f : 176f;
-            float footerH = 30f;
-            return DarkPalette.S(headerH + quickRowH + chartH + footerH + shadowPad, dpi);
+            float footerH = 28f;
+            return DarkPalette.S(headerH + chartH + footerH + shadowPad, dpi);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -4833,17 +4812,18 @@ public sealed class ModelHealthPageView : Panel
             TrendGroup? group = GetActiveGroup();
             if (group is null)
             {
-                g.DrawString("仅对比已有手动体检记录，绝不自动发起请求", subFont, mutBrush, new RectangleF(padX + titleW + DarkPalette.Sf(10f, dpi), y + DarkPalette.Sf(2f, dpi), Math.Max(120f, contentW - titleW - DarkPalette.Sf(12f, dpi)), DarkPalette.Sf(17f, dpi)), sfL);
-                var empRect = new RectangleF(padX, y + DarkPalette.Sf(30f, dpi), contentW, Math.Max(DarkPalette.Sf(44f, dpi), cardRect.Bottom - (y + DarkPalette.Sf(42f, dpi))));
+                var empRect = new RectangleF(padX, y + DarkPalette.Sf(28f, dpi), contentW, Math.Max(DarkPalette.Sf(42f, dpi), cardRect.Bottom - (y + DarkPalette.Sf(40f, dpi))));
                 using (var bg = new SolidBrush(DarkPalette.SubtleBg))
                 using (var bd = new Pen(DarkPalette.BorderSubtle, 1f))
                 {
                     DarkPalette.FillRoundedRect(g, bg, empRect, DarkPalette.Sf(8f, dpi));
                     DarkPalette.DrawRoundedRect(g, bd, empRect, DarkPalette.Sf(8f, dpi));
                 }
-                g.DrawString("暂无手动体检趋势数据。手动运行体检后，将按「模型 · 档位 · 通道」分组绘制通过数、推理量、耗时与窗口走势。", subFont, mutBrush, empRect, sfC);
+                g.DrawString("暂无手动体检记录，运行体检后将按模型与档位自动绘制趋势。", subFont, mutBrush, empRect, sfC);
                 return;
             }
+
+            bool single = group.Items.Count == 1;
 
             // 头部 45 分钟滑动窗连续异常警示徽章（诚实区分近 45 分钟内活跃异常 vs 历史曾出现）
             DateTimeOffset now = DateTimeOffset.Now;
@@ -4874,14 +4854,20 @@ public sealed class ModelHealthPageView : Panel
             }
             else
             {
-                string cntTag = group.Items.Count == 1 ? "仅 1 次，待比较" : $"{group.Items.Count} 次样本";
-                float cw = MeasureNoWrapWidth(g, cntTag, badgeFont) + DarkPalette.Sf(14f, dpi);
+                string cntTag = single ? "1 次 · 待对比" : $"{group.Items.Count} 次";
+                float cw = MeasureNoWrapWidth(g, cntTag, badgeFont) + DarkPalette.Sf(12f, dpi);
                 float ch = DarkPalette.Sf(19f, dpi);
-                PaintStatusBadge(g, new RectangleF(badgeX, y + DarkPalette.Sf(0.5f, dpi), cw, ch), cntTag, DarkPalette.PillActiveText, badgeFont, dpi);
+                var cntRect = new RectangleF(badgeX, y + DarkPalette.Sf(0.5f, dpi), cw, ch);
+                using (var bg = new SolidBrush(DarkPalette.SubtleBg))
+                using (var fg = new SolidBrush(DarkPalette.TextSecondary))
+                {
+                    DarkPalette.FillRoundedRect(g, bg, cntRect, ch * 0.5f);
+                    g.DrawString(cntTag, badgeFont, fg, cntRect, sfC);
+                }
                 badgeX += cw + DarkPalette.Sf(8f, dpi);
             }
 
-            // 右上角（窄屏第二行）：视图模式分段槽 + 分组下拉选择器
+            // 右上角（窄屏第二行）：多条样本时显示维度分段槽；单条样本时隐藏无意义的维度切换，仅留清爽分组选择器
             bool narrow = ShouldUseTwoHeaderRows(Width, dpi, group);
             float ctrlH = DarkPalette.Sf(26f, dpi);
             float ctrlY = narrow ? y + DarkPalette.Sf(30f, dpi) : y - DarkPalette.Sf(2f, dpi);
@@ -4889,45 +4875,51 @@ public sealed class ModelHealthPageView : Panel
             using var segReg = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular);
             using var segBold = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
 
-            (string Key, string Label)[] modeDefs =
-            [
-                ("all", "全维"),
-                ("reasoning", "推理"),
-                ("elapsed", "耗时"),
-                ("window", "窗口")
-            ];
-            float outerPad = DarkPalette.Sf(3f, dpi);
-            float segGap = DarkPalette.Sf(2f, dpi);
-            float modeW = outerPad * 2f;
-            var mWidths = new float[modeDefs.Length];
-            for (int i = 0; i < modeDefs.Length; i++)
-            {
-                mWidths[i] = MeasureNoWrapWidth(g, modeDefs[i].Label, segBold) + DarkPalette.Sf(14f, dpi);
-                modeW += mWidths[i] + (i > 0 ? segGap : 0f);
-            }
-
             float rx = Width - padX;
-            _modeTrackRect = new RectangleF(rx - modeW, ctrlY, modeW, ctrlH);
-            float msx = _modeTrackRect.X + outerPad;
-            float mInnerH = Math.Max(14f, ctrlH - outerPad * 2f);
-            for (int i = 0; i < modeDefs.Length; i++)
+            if (!single)
             {
-                _modeSegments.Add((modeDefs[i].Key, modeDefs[i].Label, new RectangleF(msx, ctrlY + outerPad, mWidths[i], mInnerH)));
-                msx += mWidths[i] + segGap;
-            }
-            string activeModeKey = _metricMode switch
-            {
-                TrendViewMetric.Reasoning => "reasoning",
-                TrendViewMetric.Elapsed => "elapsed",
-                TrendViewMetric.Window => "window",
-                _ => "all"
-            };
-            string hovModeKey = _hoveredCtrl.StartsWith("mode:", StringComparison.Ordinal) ? _hoveredCtrl[5..] : string.Empty;
-            PaintSegmentedTrack(g, _modeTrackRect, _modeSegments, activeModeKey, hovModeKey, segReg, segBold, dpi);
-            rx = _modeTrackRect.Left - DarkPalette.Sf(8f, dpi);
+                (string Key, string Label)[] modeDefs =
+                [
+                    ("all", "全维"),
+                    ("reasoning", "推理"),
+                    ("elapsed", "耗时"),
+                    ("window", "窗口")
+                ];
+                float outerPad = DarkPalette.Sf(3f, dpi);
+                float segGap = DarkPalette.Sf(2f, dpi);
+                float modeW = outerPad * 2f;
+                var mWidths = new float[modeDefs.Length];
+                for (int i = 0; i < modeDefs.Length; i++)
+                {
+                    mWidths[i] = MeasureNoWrapWidth(g, modeDefs[i].Label, segBold) + DarkPalette.Sf(14f, dpi);
+                    modeW += mWidths[i] + (i > 0 ? segGap : 0f);
+                }
 
-            // 分组下拉选择器（含 < > 快捷切组，窄屏左对齐充分展开完整通道名）
-            string groupSummary = $"{group.DisplayModel} · {group.Effort} · {group.Channel}";
+                _modeTrackRect = new RectangleF(rx - modeW, ctrlY, modeW, ctrlH);
+                float msx = _modeTrackRect.X + outerPad;
+                float mInnerH = Math.Max(14f, ctrlH - outerPad * 2f);
+                for (int i = 0; i < modeDefs.Length; i++)
+                {
+                    _modeSegments.Add((modeDefs[i].Key, modeDefs[i].Label, new RectangleF(msx, ctrlY + outerPad, mWidths[i], mInnerH)));
+                    msx += mWidths[i] + segGap;
+                }
+                string activeModeKey = _metricMode switch
+                {
+                    TrendViewMetric.Reasoning => "reasoning",
+                    TrendViewMetric.Elapsed => "elapsed",
+                    TrendViewMetric.Window => "window",
+                    _ => "all"
+                };
+                string hovModeKey = _hoveredCtrl.StartsWith("mode:", StringComparison.Ordinal) ? _hoveredCtrl[5..] : string.Empty;
+                PaintSegmentedTrack(g, _modeTrackRect, _modeSegments, activeModeKey, hovModeKey, segReg, segBold, dpi);
+                rx = _modeTrackRect.Left - DarkPalette.Sf(8f, dpi);
+            }
+
+            // 分组下拉选择器（单通道时省去重复通道名；多通道时自动展示；彻底去掉下方重复的快捷分组胶囊行）
+            bool multiChannel = _groups.Select(gItem => gItem.Channel).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
+            string groupSummary = multiChannel
+                ? $"{group.DisplayModel} · {group.Effort} · {group.Channel}"
+                : $"{group.DisplayModel} · {group.Effort}";
             float navBtnW = _groups.Count > 1 ? DarkPalette.Sf(24f, dpi) : 0f;
             float navGap = DarkPalette.Sf(4f, dpi);
 
@@ -4941,16 +4933,17 @@ public sealed class ModelHealthPageView : Panel
                     lx = _prevGroupRect.Right + navGap;
                 }
 
-                float rightLimit = _modeTrackRect.Left - DarkPalette.Sf(8f, dpi);
+                float rightLimit = single ? (Width - padX) : (_modeTrackRect.Left - DarkPalette.Sf(8f, dpi));
+                float maxAvail = Math.Max(DarkPalette.Sf(120f, dpi), rightLimit - lx - (_groups.Count > 1 ? navBtnW + navGap : 0f));
+                float desiredPickerW = MeasureNoWrapWidth(g, groupSummary, segBold) + DarkPalette.Sf(46f, dpi);
+                float pickerW = Math.Clamp(desiredPickerW, DarkPalette.Sf(120f, dpi), maxAvail);
+                _groupPickerRect = new RectangleF(lx, ctrlY, pickerW, ctrlH);
+
                 if (_groups.Count > 1)
                 {
-                    _nextGroupRect = new RectangleF(rightLimit - navBtnW, ctrlY, navBtnW, ctrlH);
+                    _nextGroupRect = new RectangleF(_groupPickerRect.Right + navGap, ctrlY, navBtnW, ctrlH);
                     PaintSoftPillButton(g, _nextGroupRect, "›", segBold, active: false, hovered: _hoveredCtrl == "g_next", accent: DarkPalette.TextSecondary, dpi);
-                    rightLimit = _nextGroupRect.Left - navGap;
                 }
-
-                float availPickerW = Math.Max(DarkPalette.Sf(120f, dpi), rightLimit - lx);
-                _groupPickerRect = new RectangleF(lx, ctrlY, availPickerW, ctrlH);
             }
             else
             {
@@ -4961,9 +4954,9 @@ public sealed class ModelHealthPageView : Panel
                     rx = _nextGroupRect.Left - navGap;
                 }
 
-                float maxPickerW = Math.Max(DarkPalette.Sf(150f, dpi), Math.Min(DarkPalette.Sf(330f, dpi), rx - badgeX - (navBtnW > 0 ? navBtnW + navGap : 0f) - DarkPalette.Sf(8f, dpi)));
-                float desiredPickerW = MeasureNoWrapWidth(g, groupSummary, segBold) + DarkPalette.Sf(50f, dpi);
-                float pickerW = Math.Clamp(desiredPickerW, DarkPalette.Sf(132f, dpi), maxPickerW);
+                float maxPickerW = Math.Max(DarkPalette.Sf(132f, dpi), Math.Min(DarkPalette.Sf(300f, dpi), rx - badgeX - (navBtnW > 0 ? navBtnW + navGap : 0f) - DarkPalette.Sf(8f, dpi)));
+                float desiredPickerW = MeasureNoWrapWidth(g, groupSummary, segBold) + DarkPalette.Sf(44f, dpi);
+                float pickerW = Math.Clamp(desiredPickerW, DarkPalette.Sf(120f, dpi), maxPickerW);
                 _groupPickerRect = new RectangleF(rx - pickerW, ctrlY, pickerW, ctrlH);
 
                 rx = _groupPickerRect.Left - navGap;
@@ -5000,62 +4993,11 @@ public sealed class ModelHealthPageView : Panel
                 g.DrawString("▾", segBold, arrowB, new RectangleF(_groupPickerRect.Right - DarkPalette.Sf(16f, dpi), _groupPickerRect.Y, DarkPalette.Sf(12f, dpi), ctrlH), sfC);
             }
 
-            // 副标题 / 快捷分组胶囊条
-            bool single = group.Items.Count == 1;
-            float curY = ctrlY + ctrlH + DarkPalette.Sf(8f, dpi);
-            if (!narrow && !single)
-            {
-                const string subLine = "同组手动体检记录，缺失数据处断开连线。";
-                g.DrawString(subLine, subFont, mutBrush, new RectangleF(padX, curY, contentW, DarkPalette.Sf(17f, dpi)), sfL);
-                curY += DarkPalette.Sf(20f, dpi);
-            }
-
-            if (_groups.Count > 1)
-            {
-                float pillH = DarkPalette.Sf(22f, dpi);
-                float px = padX;
-                using var qpFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
-                for (int i = 0; i < _groups.Count && i < 6; i++)
-                {
-                    var grp = _groups[i];
-                    string shortCh = grp.Channel.Length > 10 ? grp.Channel[..10] + "…" : grp.Channel;
-                    string pillText = $"{grp.DisplayModel} · {grp.Effort} ({grp.Items.Count})";
-                    float pw = MeasureNoWrapWidth(g, pillText, qpFont) + DarkPalette.Sf(grp.MaxConsecutiveAlerts >= 2 ? 24f : 16f, dpi);
-                    if (px + pw > Width - padX)
-                    {
-                        break;
-                    }
-
-                    var pRect = new RectangleF(px, curY, pw, pillH);
-                    bool isAct = string.Equals(grp.Key, group.Key, StringComparison.OrdinalIgnoreCase);
-                    bool isHov = _hoveredCtrl == $"qgrp:{grp.Key}";
-                    bool grpRecentActive = grp.LatestConsecutiveAlerts >= 2
-                        && (now - grp.LatestRecordAt) <= TimeSpan.FromMinutes(45);
-                    Color? alertDotCol = grp.MaxConsecutiveAlerts >= 2
-                        ? (grpRecentActive ? DarkPalette.DangerRed : DarkPalette.WarningAmber)
-                        : null;
-                    PaintSoftPillButton(
-                        g,
-                        pRect,
-                        pillText,
-                        qpFont,
-                        active: isAct,
-                        hovered: isHov,
-                        accent: DarkPalette.TextSecondary,
-                        dpi,
-                        showCheckDot: grp.MaxConsecutiveAlerts >= 2,
-                        dotColorOverride: alertDotCol);
-
-                    _quickGroupPills.Add((grp.Key, $"{grp.DisplayModel} · {grp.Effort} · {shortCh}", grp.MaxConsecutiveAlerts, pRect));
-                    px += pw + DarkPalette.Sf(6f, dpi);
-                }
-
-                curY += pillH + DarkPalette.Sf(8f, dpi);
-            }
+            float curY = ctrlY + ctrlH + DarkPalette.Sf(10f, dpi);
 
             if (single)
             {
-                var row = RectangleF.FromLTRB(padX, curY, padX + contentW, cardRect.Bottom - DarkPalette.Sf(8f, dpi));
+                var row = RectangleF.FromLTRB(padX, curY, padX + contentW, cardRect.Bottom - DarkPalette.Sf(10f, dpi));
                 PaintSingleRecord(g, group, row, dpi);
                 return;
             }
@@ -5109,23 +5051,10 @@ public sealed class ModelHealthPageView : Panel
             }
             Cell(.18f, point.At.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture), dim);
             Cell(.19f, $"{ResolveProbeStatusLabel(raw)}  {score}", stateInk, true);
-            if (_metricMode == TrendViewMetric.All)
-            {
-                Cell(.18f, $"推理  {reasoning}", ink);
-                Cell(.15f, $"耗时  {elapsed}", ink);
-                Cell(.18f, $"窗口  {window}", ink);
-            }
-            else
-            {
-                string focus = _metricMode switch
-                {
-                    TrendViewMetric.Reasoning => $"推理用量  {reasoning}",
-                    TrendViewMetric.Elapsed => $"响应耗时  {elapsed}",
-                    _ => $"实测窗口  {window}"
-                };
-                Cell(.51f, focus, ink, true);
-            }
-            Cell(.12f, "回放明细  ›", accent, true);
+            Cell(.19f, $"推理  {reasoning}", ink);
+            Cell(.15f, $"耗时  {elapsed}", ink);
+            Cell(.17f, $"窗口  {window}", ink);
+            Cell(.12f, "回放  ›", accent, true);
         }
 
         private void PaintTrendPlot(Graphics g, TrendGroup group, float padX, float top, float totalW, float totalH, int dpi)
@@ -5293,17 +5222,20 @@ public sealed class ModelHealthPageView : Panel
             // 左/右 Y 轴刻度文字
             if (_metricMode is TrendViewMetric.All or TrendViewMetric.Reasoning)
             {
-                Color leftCol = ResolveContrastAccent(DarkPalette.AccentThink);
+                Color leftCol = DarkPalette.Current.IsLight
+                    ? ResolveContrastAccent(DarkPalette.AccentThink)
+                    : DarkPalette.Blend(DarkPalette.TextPrimary, ResolveContrastAccent(DarkPalette.AccentThink), 0.25f);
                 using var lb = new SolidBrush(leftCol);
+                using var midB = new SolidBrush(DarkPalette.TextSecondary);
                 if (anyReasoning)
                 {
                     g.DrawString(FormatCompactTokens((long)reasoningMaxScale), axisFont, lb, new RectangleF(padX, mainPlot.Top + padTopPx - DarkPalette.Sf(7f, dpi), leftAxisW - DarkPalette.Sf(6f, dpi), DarkPalette.Sf(14f, dpi)), sfR);
-                    g.DrawString(FormatCompactTokens((long)(reasoningMaxScale * 0.5)), axisFont, mutBrush, new RectangleF(padX, mainPlot.Top + padTopPx + mainInnerH * 0.5f - DarkPalette.Sf(7f, dpi), leftAxisW - DarkPalette.Sf(6f, dpi), DarkPalette.Sf(14f, dpi)), sfR);
-                    g.DrawString("0", axisFont, mutBrush, new RectangleF(padX, mainPlot.Bottom - padBotPx - DarkPalette.Sf(7f, dpi), leftAxisW - DarkPalette.Sf(6f, dpi), DarkPalette.Sf(14f, dpi)), sfR);
+                    g.DrawString(FormatCompactTokens((long)(reasoningMaxScale * 0.5)), axisFont, midB, new RectangleF(padX, mainPlot.Top + padTopPx + mainInnerH * 0.5f - DarkPalette.Sf(7f, dpi), leftAxisW - DarkPalette.Sf(6f, dpi), DarkPalette.Sf(14f, dpi)), sfR);
+                    g.DrawString("0", axisFont, midB, new RectangleF(padX, mainPlot.Bottom - padBotPx - DarkPalette.Sf(7f, dpi), leftAxisW - DarkPalette.Sf(6f, dpi), DarkPalette.Sf(14f, dpi)), sfR);
                 }
                 else
                 {
-                    g.DrawString("未报告", axisFont, mutBrush, new RectangleF(padX, mainPlot.Top + mainPlot.Height * 0.5f - DarkPalette.Sf(7f, dpi), leftAxisW - DarkPalette.Sf(6f, dpi), DarkPalette.Sf(14f, dpi)), sfR);
+                    g.DrawString("未报告", axisFont, midB, new RectangleF(padX, mainPlot.Top + mainPlot.Height * 0.5f - DarkPalette.Sf(7f, dpi), leftAxisW - DarkPalette.Sf(6f, dpi), DarkPalette.Sf(14f, dpi)), sfR);
                 }
             }
             else if (_metricMode == TrendViewMetric.Elapsed)
@@ -5445,11 +5377,11 @@ public sealed class ModelHealthPageView : Panel
                         DrawMissingHollowMarker(g, xs[i], my, DarkPalette.Sf(isHov ? 5.2f : 4.2f, dpi), dpi);
                         if (n <= 10)
                         {
-                            float lblY = (_metricMode == TrendViewMetric.All && Math.Abs((my - DarkPalette.Sf(16f, dpi)) - elapsedY) < DarkPalette.Sf(12f, dpi))
-                                ? my + DarkPalette.Sf(5f, dpi)
-                                : my - DarkPalette.Sf(17f, dpi);
+                            float lblY = (_metricMode == TrendViewMetric.All && Math.Abs((my - DarkPalette.Sf(20f, dpi)) - elapsedY) < DarkPalette.Sf(12f, dpi))
+                                ? my + DarkPalette.Sf(7f, dpi)
+                                : my - DarkPalette.Sf(21f, dpi);
                             lblY = Math.Clamp(lblY, mainPlot.Top + DarkPalette.Sf(2f, dpi), mainPlot.Bottom - DarkPalette.Sf(13f, dpi));
-                            g.DrawString("未报", axisFont, mutBrush, new RectangleF(xs[i] - DarkPalette.Sf(18f, dpi), lblY, DarkPalette.Sf(36f, dpi), DarkPalette.Sf(12f, dpi)), sfC);
+                            g.DrawString("未报告", axisFont, mutBrush, new RectangleF(xs[i] - DarkPalette.Sf(22f, dpi), lblY, DarkPalette.Sf(44f, dpi), DarkPalette.Sf(13f, dpi)), sfC);
                         }
                     }
                     else
@@ -5547,7 +5479,7 @@ public sealed class ModelHealthPageView : Panel
                     string aTag = $"×{pt.ConsecutiveAlerts}";
                     float atW = Math.Max(DarkPalette.Sf(22f, dpi), MeasureNoWrapWidth(g, aTag, pillFont) + DarkPalette.Sf(8f, dpi));
                     float atH = DarkPalette.Sf(15f, dpi);
-                    float atY = Math.Max(mainPlot.Top + DarkPalette.Sf(2f, dpi), anchor.Y - ringR - atH - DarkPalette.Sf(2f, dpi));
+                    float atY = Math.Max(mainPlot.Top + DarkPalette.Sf(2f, dpi), anchor.Y - ringR - atH - DarkPalette.Sf(4.5f, dpi));
                     var badgeR = new RectangleF(anchor.X - atW * 0.5f, atY, atW, atH);
                     using (var bbg = new SolidBrush(aCol))
                     using (var bfg = new SolidBrush(DarkPalette.TextOnFill(aCol)))
@@ -6206,12 +6138,12 @@ public sealed class ModelHealthPageView : Panel
 
             using var titleFont = DarkPalette.CreateUiPixelFont(14f, dpi, FontStyle.Bold);
             using var titleBrush = new SolidBrush(DarkPalette.TextPrimary);
-            const string title = "近期实测与跨模型横向对比";
+            const string title = "体检历史";
             float titleW = MeasureNoWrapWidth(g, title, titleFont);
             g.DrawString(title, titleFont, titleBrush, new RectangleF(padX, 0f, titleW + 4f, headH), sfL);
 
             using var cntFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Bold);
-            string cntText = $"{_visibleRows.Count} 条记录";
+            string cntText = $"{_visibleRows.Count} 条";
             float cntW = MeasureNoWrapWidth(g, cntText, cntFont) + DarkPalette.Sf(14f, dpi);
             float cntH = DarkPalette.Sf(19f, dpi);
             var cntRect = new RectangleF(padX + titleW + DarkPalette.Sf(10f, dpi), (headH - cntH) * 0.5f, cntW, cntH);
@@ -6237,13 +6169,13 @@ public sealed class ModelHealthPageView : Panel
             }
 
             float outerPad = DarkPalette.Sf(3f, dpi);
-            float allW = MeasureNoWrapWidth(g, "全部对比", segBold) + DarkPalette.Sf(16f, dpi);
-            float curW = MeasureNoWrapWidth(g, "仅看当前", segBold) + DarkPalette.Sf(16f, dpi);
+            float allW = MeasureNoWrapWidth(g, "全部", segBold) + DarkPalette.Sf(16f, dpi);
+            float curW = MeasureNoWrapWidth(g, "当前模型", segBold) + DarkPalette.Sf(16f, dpi);
             float trackW = outerPad * 2f + allW + DarkPalette.Sf(2f, dpi) + curW;
             _filterTrackRect = new RectangleF(rx - trackW, ctrlY, trackW, ctrlH);
             float innerH = Math.Max(14f, ctrlH - outerPad * 2f);
-            _filterSegments.Add(("all", "全部对比", new RectangleF(_filterTrackRect.X + outerPad, ctrlY + outerPad, allW, innerH)));
-            _filterSegments.Add(("cur", "仅看当前", new RectangleF(_filterTrackRect.X + outerPad + allW + DarkPalette.Sf(2f, dpi), ctrlY + outerPad, curW, innerH)));
+            _filterSegments.Add(("all", "全部", new RectangleF(_filterTrackRect.X + outerPad, ctrlY + outerPad, allW, innerH)));
+            _filterSegments.Add(("cur", "当前模型", new RectangleF(_filterTrackRect.X + outerPad + allW + DarkPalette.Sf(2f, dpi), ctrlY + outerPad, curW, innerH)));
             PaintSegmentedTrack(g, _filterTrackRect, _filterSegments, _onlyCurrentModel ? "cur" : "all", _hoveredBtn, segReg, segBold, dpi);
 
             // 表头
@@ -6263,7 +6195,7 @@ public sealed class ModelHealthPageView : Panel
             float[] weights = compact
                 ? [0.12f, 0.21f, 0.09f, 0.14f, 0.07f, 0.18f, 0.00f, 0.08f, 0.11f]
                 : [0.11f, 0.19f, 0.08f, 0.13f, 0.07f, 0.18f, 0.07f, 0.07f, 0.10f];
-            string[] headers = ["时间", "模型", "档位", "状态结论", "得分", "推理用量", "输出", "耗时", "复测"];
+            string[] headers = ["时间", "模型", "档位", "状态", "得分", "推理", "输出", "耗时", "操作"];
             bool[] rightAlign = [false, false, false, false, true, true, true, true, true];
 
             var colX = new float[weights.Length];
@@ -6291,8 +6223,8 @@ public sealed class ModelHealthPageView : Panel
                 using var empFont = DarkPalette.CreateUiPixelFont(12f, dpi, FontStyle.Regular);
                 using var empBrush = new SolidBrush(DarkPalette.TextMuted);
                 string emptyMsg = _onlyCurrentModel
-                    ? "当前模型暂无实测记录，可切换「全部对比」或手动发起一次体检。"
-                    : "暂无实测对比记录。在上方选好模型与思考档位后手动点击「开始体检」，即可逐次对比表现。";
+                    ? "当前模型暂无实测记录，可切换「全部」或点击上方「开始体检」。"
+                    : "暂无体检记录，选好模型与档位后点击上方「开始体检」即可对比。";
                 g.DrawString(emptyMsg, empFont, empBrush, new RectangleF(padX, rowY, tableW, DarkPalette.Sf(EmptyHLogical, dpi)), sfC);
                 return;
             }

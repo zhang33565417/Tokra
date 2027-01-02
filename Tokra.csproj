@@ -20,7 +20,7 @@
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
-    <Version>1.0.0</Version>
+    <Version>1.0.2</Version>
     <Product>Tokra</Product>
     <Description>本机 AI 编程工具 Token 消耗与 Prompt Cache 命中率实时统计小组件</Description>
   </PropertyGroup>
